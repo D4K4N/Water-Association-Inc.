@@ -669,9 +669,11 @@ const server = http.createServer(async (req, res) => {
   // ─── 2. Static Assets Serving ─────────────────────────────────────────────
   if (reqPath === '/' || reqPath === '') {
     reqPath = '/index.html';
+  } else if (reqPath === '/ai-scanner' || reqPath === '/ai-scanner/') {
+    reqPath = '/ai-scanner/index.html';
   }
 
-  const filePath = path.normalize(path.join(PUBLIC_DIR, reqPath));
+  let filePath = path.normalize(path.join(PUBLIC_DIR, reqPath));
 
   if (!filePath.startsWith(PUBLIC_DIR)) {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
@@ -680,37 +682,45 @@ const server = http.createServer(async (req, res) => {
   }
 
   fs.stat(filePath, (err, stats) => {
-    if (err || !stats.isFile()) {
-      const fallbackPath = path.join(PUBLIC_DIR, 'index.html');
-      fs.readFile(fallbackPath, (fallbackErr, content) => {
-        if (fallbackErr) {
-          res.writeHead(404, { 'Content-Type': 'text/plain' });
-          res.end('404 Not Found');
-        } else {
-          res.writeHead(200, {
-            'Content-Type': 'text/html; charset=utf-8',
-            'X-Content-Type-Options': 'nosniff',
-            'X-Frame-Options': 'SAMEORIGIN'
-          });
-          res.end(content);
-        }
-      });
-      return;
+    if (!err && stats.isDirectory()) {
+      filePath = path.join(filePath, 'index.html');
     }
+    fs.stat(filePath, (err2, stats2) => {
+      if (err2 || !stats2.isFile()) {
+        const fallbackPath = reqPath.startsWith('/ai-scanner')
+          ? path.join(PUBLIC_DIR, 'ai-scanner', 'index.html')
+          : path.join(PUBLIC_DIR, 'index.html');
+        fs.readFile(fallbackPath, (fallbackErr, content) => {
+          if (fallbackErr) {
+            res.writeHead(404, { 'Content-Type': 'text/plain' });
+            res.end('404 Not Found');
+          } else {
+            res.writeHead(200, {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-cache',
+              'X-Content-Type-Options': 'nosniff',
+              'X-Frame-Options': 'SAMEORIGIN'
+            });
+            res.end(content);
+          }
+        });
+        return;
+      }
 
-    const ext = path.extname(filePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      const ext = path.extname(filePath).toLowerCase();
+      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
 
-    res.writeHead(200, {
-      'Content-Type': contentType,
-      'Cache-Control': 'no-cache',
-      'X-Content-Type-Options': 'nosniff',
-      'X-Frame-Options': 'SAMEORIGIN',
-      'Access-Control-Allow-Origin': '*'
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Access-Control-Allow-Origin': '*'
+      });
+
+      const stream = fs.createReadStream(filePath);
+      stream.pipe(res);
     });
-
-    const stream = fs.createReadStream(filePath);
-    stream.pipe(res);
   });
 });
 

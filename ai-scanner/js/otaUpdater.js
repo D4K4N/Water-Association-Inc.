@@ -135,6 +135,16 @@ class DicklumOtaUpdater {
    * and updates the local offline CacheStorage without touching IndexedDB user data.
    */
   async checkForGitHubUpdates(opts = { silent: false }) {
+    // Never overwrite local dev server (`localhost:3000`) files with older GitHub files
+    const isLocalDev = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') && window.location.port === '3000';
+    if (isLocalDev && !opts.force) {
+      if (typeof caches !== 'undefined') {
+        caches.delete(this.otaOverrideCache).catch(() => {});
+      }
+      this.updateStatusBadge('LOCAL DEV LIVE', 'badge-success');
+      return;
+    }
+
     if (this.isChecking) return;
     if (!navigator.onLine) {
       if (!opts.silent && window.app && typeof window.app.showToast === 'function') {

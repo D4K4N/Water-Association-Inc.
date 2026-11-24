@@ -6,7 +6,7 @@
  * - Automatic background silent updates when internet is available (zero data loss; IndexedDB is never touched)
  */
 
-const CACHE_VERSION = '45';
+const CACHE_VERSION = '46';
 const CACHE_NAME = `dicklum-water-ai-v${CACHE_VERSION}`;
 const OTA_OVERRIDE_CACHE = 'dicklum-ota-override-v1';
 const TILE_CACHE_NAME = 'dicklum-tiles-cache-v3';
@@ -187,11 +187,15 @@ self.addEventListener('install', (e) => {
 });
 
 self.addEventListener('activate', (e) => {
+  const isLocalDev = (self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1') && self.location.port === '3000';
   e.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME && key !== OTA_OVERRIDE_CACHE && key !== TILE_CACHE_NAME && key !== 'dicklum-tiles-cache-v1')
+          .filter((key) => {
+            if (isLocalDev && key === OTA_OVERRIDE_CACHE) return true;
+            return key !== CACHE_NAME && key !== OTA_OVERRIDE_CACHE && key !== TILE_CACHE_NAME && key !== 'dicklum-tiles-cache-v1';
+          })
           .map((key) => caches.delete(key))
       );
     }).then(() => self.clients.claim())
@@ -347,17 +351,20 @@ self.addEventListener('fetch', (e) => {
           return c;
         };
 
-        // 0. Always prefer live OTA-updated files from GitHub when present (so Capacitor APKs auto-update!)
+        // 0. Prefer live OTA-updated files from GitHub ONLY inside Capacitor APK / production (NEVER override local dev server!)
+        const isLocalDev = (url.hostname === 'localhost' || url.hostname === '127.0.0.1') && url.port === '3000';
         if (isAppCode) {
-          try {
-            const otaCache = await caches.open(OTA_OVERRIDE_CACHE);
-            let otaMatch = await otaCache.match(e.request, { ignoreSearch: true });
-            if (!otaMatch && isNavigation) {
-              otaMatch = await otaCache.match('./index.html', { ignoreSearch: true }) ||
-                         await otaCache.match('./', { ignoreSearch: true });
-            }
-            if (otaMatch) return otaMatch;
-          } catch (_) {}
+          if (!isLocalDev) {
+            try {
+              const otaCache = await caches.open(OTA_OVERRIDE_CACHE);
+              let otaMatch = await otaCache.match(e.request, { ignoreSearch: true });
+              if (!otaMatch && isNavigation) {
+                otaMatch = await otaCache.match('./index.html', { ignoreSearch: true }) ||
+                           await otaCache.match('./', { ignoreSearch: true });
+              }
+              if (otaMatch) return otaMatch;
+            } catch (_) {}
+          }
 
           try {
             const controller = new AbortController();

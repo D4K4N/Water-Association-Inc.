@@ -84,7 +84,7 @@
     return `${latDeg}° ${latMin}' ${latHemi}, ${lngDeg}° ${lngMin}' ${lngHemi}`;
   }
 
-  // Exact Zone 1 · Route 1 - Dapiton Sideblock field sheet data
+  // Exact Field Sheet Compass Meter Clusters (Zone 1 & Zone 2)
   const ROUTE_1_CLUSTERS = [
     {
       id: 'cluster-z1-r1-dapiton-1',
@@ -109,34 +109,51 @@
       description: "Route 1 - Dapiton Sideblock (Manifold #2 • 8° 22.2390' N, 124° 51.1370' E) — 5 grouped water meters: Dapiton, Lucita; Dapiton, Lucio; Tagud, Hilario; Nicor, Jose; Lumintad, Leo",
       meterCount: 5,
       createdAt: '2026-11-24T11:15:00Z'
+    },
+    {
+      id: 'cluster-z2-r1-tinga-1',
+      name: 'Zone 2 Clustered Meters (Tinga, Gonida, Escol)',
+      zone: 'Zone 2',
+      route: 'Route 1 - Tinga Area',
+      ddmCoords: "8° 22.0530' N, 124° 50.7450' E",
+      lat: 8.367550, // 8 + 22.0530 / 60
+      lng: 124.845750, // 124 + 50.7450 / 60
+      description: "Route 1 - Tinga Area (Along NIA canal, Outside BRCI • 8° 22.0530' N, 124° 50.7450' E) — 3 grouped water meters: Tinga, Jeany; Gonida, Analyn; Escol, Rolando",
+      meterCount: 3,
+      createdAt: '2026-11-24T12:35:00Z'
     }
   ];
 
   const ROUTE_1_ACCOUNTS = [
-    // Cluster 1 (Blue): 8° 22.2220' N, 124° 51.1180' E => 8.370367, 124.851967
-    { no: 1, name: 'Emata, Randy',       clusterId: 'cluster-z1-r1-dapiton-1', lat: 8.370367, lng: 124.851967, ddm: "8° 22.2220' N, 124° 51.1180' E", houseLocation: '150 m Down Alley' },
-    { no: 2, name: 'Balistoy, Clemente', clusterId: 'cluster-z1-r1-dapiton-1', lat: 8.370367, lng: 124.851967, ddm: "8° 22.2220' N, 124° 51.1180' E", houseLocation: 'Along Barangay Road' },
-    { no: 3, name: 'Vistal, Pedro',      clusterId: 'cluster-z1-r1-dapiton-1', lat: 8.370367, lng: 124.851967, ddm: "8° 22.2220' N, 124° 51.1180' E", houseLocation: 'Along Barangay Road' },
-    // Cluster 2 (Yellow): 8° 22.2390' N, 124° 51.1370' E => 8.370650, 124.852283
-    { no: 4, name: 'Dapiton, Lucita',    clusterId: 'cluster-z1-r1-dapiton-2', lat: 8.370650, lng: 124.852283, ddm: "8° 22.2390' N, 124° 51.1370' E", houseLocation: 'Along Barangay Road' },
-    { no: 5, name: 'Dapiton, Lucio',     clusterId: 'cluster-z1-r1-dapiton-2', lat: 8.370650, lng: 124.852283, ddm: "8° 22.2390' N, 124° 51.1370' E", houseLocation: 'Along Barangay Road' },
-    { no: 6, name: 'Tagud, Hilario',     clusterId: 'cluster-z1-r1-dapiton-2', lat: 8.370650, lng: 124.852283, ddm: "8° 22.2390' N, 124° 51.1370' E", houseLocation: 'Along Barangay Road' },
-    { no: 7, name: 'Nicor, Jose',        clusterId: 'cluster-z1-r1-dapiton-2', lat: 8.370650, lng: 124.852283, ddm: "8° 22.2390' N, 124° 51.1370' E", houseLocation: 'Along Barangay Road' },
-    { no: 8, name: 'Lumintad, Leo',      clusterId: 'cluster-z1-r1-dapiton-2', lat: 8.370650, lng: 124.852283, ddm: "8° 22.2390' N, 124° 51.1370' E", houseLocation: 'Along Barangay Road' }
+    // Zone 1 · Route 1 - Dapiton Sideblock — Cluster 1 (Blue): 8° 22.2220' N, 124° 51.1180' E => 8.370367, 124.851967
+    { zone: 'Zone 1', prefix: 'Z1-R1', route: 'Route 1 - Dapiton Sideblock', no: 1, name: 'Emata, Randy',       clusterId: 'cluster-z1-r1-dapiton-1', lat: 8.370367, lng: 124.851967, ddm: "8° 22.2220' N, 124° 51.1180' E", houseLocation: '150 m Down Alley' },
+    { zone: 'Zone 1', prefix: 'Z1-R1', route: 'Route 1 - Dapiton Sideblock', no: 2, name: 'Balistoy, Clemente', clusterId: 'cluster-z1-r1-dapiton-1', lat: 8.370367, lng: 124.851967, ddm: "8° 22.2220' N, 124° 51.1180' E", houseLocation: 'Along Barangay Road' },
+    { zone: 'Zone 1', prefix: 'Z1-R1', route: 'Route 1 - Dapiton Sideblock', no: 3, name: 'Vistal, Pedro',      clusterId: 'cluster-z1-r1-dapiton-1', lat: 8.370367, lng: 124.851967, ddm: "8° 22.2220' N, 124° 51.1180' E", houseLocation: 'Along Barangay Road' },
+    // Zone 1 · Route 1 - Dapiton Sideblock — Cluster 2 (Yellow): 8° 22.2390' N, 124° 51.1370' E => 8.370650, 124.852283
+    { zone: 'Zone 1', prefix: 'Z1-R1', route: 'Route 1 - Dapiton Sideblock', no: 4, name: 'Dapiton, Lucita',    clusterId: 'cluster-z1-r1-dapiton-2', lat: 8.370650, lng: 124.852283, ddm: "8° 22.2390' N, 124° 51.1370' E", houseLocation: 'Along Barangay Road' },
+    { zone: 'Zone 1', prefix: 'Z1-R1', route: 'Route 1 - Dapiton Sideblock', no: 5, name: 'Dapiton, Lucio',     clusterId: 'cluster-z1-r1-dapiton-2', lat: 8.370650, lng: 124.852283, ddm: "8° 22.2390' N, 124° 51.1370' E", houseLocation: 'Along Barangay Road' },
+    { zone: 'Zone 1', prefix: 'Z1-R1', route: 'Route 1 - Dapiton Sideblock', no: 6, name: 'Tagud, Hilario',     clusterId: 'cluster-z1-r1-dapiton-2', lat: 8.370650, lng: 124.852283, ddm: "8° 22.2390' N, 124° 51.1370' E", houseLocation: 'Along Barangay Road' },
+    { zone: 'Zone 1', prefix: 'Z1-R1', route: 'Route 1 - Dapiton Sideblock', no: 7, name: 'Nicor, Jose',        clusterId: 'cluster-z1-r1-dapiton-2', lat: 8.370650, lng: 124.852283, ddm: "8° 22.2390' N, 124° 51.1370' E", houseLocation: 'Along Barangay Road' },
+    { zone: 'Zone 1', prefix: 'Z1-R1', route: 'Route 1 - Dapiton Sideblock', no: 8, name: 'Lumintad, Leo',      clusterId: 'cluster-z1-r1-dapiton-2', lat: 8.370650, lng: 124.852283, ddm: "8° 22.2390' N, 124° 51.1370' E", houseLocation: 'Along Barangay Road' },
+    // Zone 2 · Route 1 - Tinga Area — Cluster 1 (Blue): 8° 22.0530' N, 124° 50.7450' E => 8.367550, 124.845750
+    { zone: 'Zone 2', prefix: 'Z2-R1', route: 'Route 1 - Tinga Area',        no: 1, name: 'Tinga, Jeany',       clusterId: 'cluster-z2-r1-tinga-1',   lat: 8.367550, lng: 124.845750, ddm: "8° 22.0530' N, 124° 50.7450' E", houseLocation: 'Along NIA canal, Outside BRCI' },
+    { zone: 'Zone 2', prefix: 'Z2-R1', route: 'Route 1 - Tinga Area',        no: 2, name: 'Gonida, Analyn',     clusterId: 'cluster-z2-r1-tinga-1',   lat: 8.367550, lng: 124.845750, ddm: "8° 22.0530' N, 124° 50.7450' E", houseLocation: 'Along NIA canal, Outside BRCI' },
+    { zone: 'Zone 2', prefix: 'Z2-R1', route: 'Route 1 - Tinga Area',        no: 3, name: 'Escol, Rolando',     clusterId: 'cluster-z2-r1-tinga-1',   lat: 8.367550, lng: 124.845750, ddm: "8° 22.0530' N, 124° 50.7450' E", houseLocation: 'Along NIA canal, Outside BRCI' }
   ];
 
   async function seedRoute1DapitonIfMissing(force = false) {
     if (!window.db) return false;
     await window.db.ready();
 
-    const FLAG_KEY = 'dicklum_route1_dapiton_pinned_v1';
+    const FLAG_KEY = 'dicklum_compass_routes_pinned_v2';
     if (!force && localStorage.getItem(FLAG_KEY) === 'true') {
       return false;
     }
 
     await window.db.addZone('Zone 1');
+    await window.db.addZone('Zone 2');
 
-    // Insert the 2 Clustered Water Meter Manifolds
+    // Insert all Clustered Water Meter Manifolds (never overwrites user-moved pins)
     for (const cl of ROUTE_1_CLUSTERS) {
       const existingCl = await window.db.get('clusters', cl.id);
       if (!existingCl || force) {
@@ -144,13 +161,14 @@
       }
     }
 
-    // Insert the 8 Consumers + 8 Clustered Water Meters
+    // Insert Consumers + Clustered Water Meters
     for (const item of ROUTE_1_ACCOUNTS) {
       const pad = String(item.no).padStart(3, '0');
-      const consumerId = `c-z1-r1-${pad}`;
-      const meterId = `m-z1-r1-${pad}`;
-      const accountNo = `DWA-Z1-R1-${pad}`;
-      const meterNo = `WM-Z1-R1-${pad}`;
+      const slug = item.prefix.toLowerCase();
+      const consumerId = `c-${slug}-${pad}`;
+      const meterId = `m-${slug}-${pad}`;
+      const accountNo = `DWA-${item.prefix}-${pad}`;
+      const meterNo = `WM-${item.prefix}-${pad}`;
 
       const existingConsumer = await window.db.get('consumers', consumerId);
       if (!existingConsumer || force) {
@@ -158,15 +176,15 @@
           id: consumerId,
           accountNo,
           name: item.name,
-          address: `Route 1 - Dapiton Sideblock (${item.houseLocation}), Zone 1, Diclum`,
-          zone: 'Zone 1',
+          address: `${item.route} (${item.houseLocation}), ${item.zone}, Diclum`,
+          zone: item.zone,
           contact: '',
           status: 'Active',
           householdLat: null,
           householdLng: null,
           notes: `House Location: ${item.houseLocation} | Compass Meter Coords: ${item.ddm}`,
-          reminders: `Route 1 - Dapiton Sideblock • ${item.houseLocation}`,
-          createdAt: '2026-11-24T11:15:00Z'
+          reminders: `${item.route} • ${item.houseLocation}`,
+          createdAt: '2026-11-24T12:35:00Z'
         });
       }
 
@@ -177,15 +195,15 @@
           meterNo,
           consumerId,
           ownerName: item.name,
-          zone: 'Zone 1',
+          zone: item.zone,
           isClustered: true,
           clusterId: item.clusterId,
           meterLat: item.lat,
           meterLng: item.lng,
           initialReading: 0,
           status: 'Active',
-          notes: `Route 1 - Dapiton Sideblock • ${item.ddm} • House: ${item.houseLocation}`,
-          createdAt: '2026-11-24T11:15:00Z'
+          notes: `${item.route} • ${item.ddm} • House: ${item.houseLocation}`,
+          createdAt: '2026-11-24T12:35:00Z'
         });
       }
     }

@@ -121,6 +121,18 @@
       description: "Route 1 - Tinga Area (Along NIA canal, Outside BRCI • 8° 22.0530' N, 124° 50.7450' E) — 3 grouped water meters: Tinga, Jeany; Gonida, Analyn; Escol, Rolando",
       meterCount: 3,
       createdAt: '2026-11-24T12:35:00Z'
+    },
+    {
+      id: 'cluster-z2-r3-purokcenter-1',
+      name: 'Zone 2 Clustered Meters (Balcos, Emata, Lomoljo)',
+      zone: 'Zone 2',
+      route: 'Route 3 - Purok Center Area',
+      ddmCoords: "8° 22.4090' N, 124° 50.8310' E",
+      lat: 8.373483, // 8 + 22.4090 / 60
+      lng: 124.847183, // 124 + 50.8310 / 60
+      description: "Route 3 - Purok Center Area (Along Barangay Road • 8° 22.4090' N, 124° 50.8310' E) — 3 grouped water meters: Balcos, Vicente; Emata, Agustin; Lomoljo, Charlito",
+      meterCount: 3,
+      createdAt: '2026-11-24T13:00:00Z'
     }
   ];
 
@@ -138,14 +150,24 @@
     // Zone 2 · Route 1 - Tinga Area — Cluster 1 (Blue): 8° 22.0530' N, 124° 50.7450' E => 8.367550, 124.845750
     { zone: 'Zone 2', prefix: 'Z2-R1', route: 'Route 1 - Tinga Area',        no: 1, name: 'Tinga, Jeany',       clusterId: 'cluster-z2-r1-tinga-1',   lat: 8.367550, lng: 124.845750, ddm: "8° 22.0530' N, 124° 50.7450' E", houseLocation: 'Along NIA canal, Outside BRCI' },
     { zone: 'Zone 2', prefix: 'Z2-R1', route: 'Route 1 - Tinga Area',        no: 2, name: 'Gonida, Analyn',     clusterId: 'cluster-z2-r1-tinga-1',   lat: 8.367550, lng: 124.845750, ddm: "8° 22.0530' N, 124° 50.7450' E", houseLocation: 'Along NIA canal, Outside BRCI' },
-    { zone: 'Zone 2', prefix: 'Z2-R1', route: 'Route 1 - Tinga Area',        no: 3, name: 'Escol, Rolando',     clusterId: 'cluster-z2-r1-tinga-1',   lat: 8.367550, lng: 124.845750, ddm: "8° 22.0530' N, 124° 50.7450' E", houseLocation: 'Along NIA canal, Outside BRCI' }
+    { zone: 'Zone 2', prefix: 'Z2-R1', route: 'Route 1 - Tinga Area',        no: 3, name: 'Escol, Rolando',     clusterId: 'cluster-z2-r1-tinga-1',   lat: 8.367550, lng: 124.845750, ddm: "8° 22.0530' N, 124° 50.7450' E", houseLocation: 'Along NIA canal, Outside BRCI' },
+    // Zone 2 · Route 2 - National Highway going Traffic Light (5 Individual Standalone Water Meters)
+    { zone: 'Zone 2', prefix: 'Z2-R2', route: 'Route 2 - National Highway going Traffic Light', no: 4, name: 'Martinez, Zaldy (Eatery)', clusterId: null, lat: 8.373317, lng: 124.848733, ddm: "8° 22.3990' N, 124° 50.9240' E", houseLocation: 'Along National Highway' },
+    { zone: 'Zone 2', prefix: 'Z2-R2', route: 'Route 2 - National Highway going Traffic Light', no: 5, name: 'Magabang, Adelaida',       clusterId: null, lat: 8.373883, lng: 124.847833, ddm: "8° 22.4330' N, 124° 50.8700' E", houseLocation: 'Along National Highway' },
+    { zone: 'Zone 2', prefix: 'Z2-R2', route: 'Route 2 - National Highway going Traffic Light', no: 6, name: 'Abasolo, Lilian',          clusterId: null, lat: 8.374067, lng: 124.847533, ddm: "8° 22.4440' N, 124° 50.8520' E", houseLocation: 'Along National Highway' },
+    { zone: 'Zone 2', prefix: 'Z2-R2', route: 'Route 2 - National Highway going Traffic Light', no: 7, name: 'Santos, Robert',           clusterId: null, lat: 8.374117, lng: 124.847417, ddm: "8° 22.4470' N, 124° 50.8450' E", houseLocation: 'Along National Highway' },
+    { zone: 'Zone 2', prefix: 'Z2-R2', route: 'Route 2 - National Highway going Traffic Light', no: 8, name: 'Quiño, Rogelio',           clusterId: null, lat: 8.374250, lng: 124.847300, ddm: "8° 22.4550' N, 124° 50.8380' E", houseLocation: 'Along National Highway' },
+    // Zone 2 · Route 3 - Purok Center Area — Cluster (Yellow): 8° 22.4090' N, 124° 50.8310' E => 8.373483, 124.847183
+    { zone: 'Zone 2', prefix: 'Z2-R3', route: 'Route 3 - Purok Center Area', no: 9,  name: 'Balcos, Vicente',   clusterId: 'cluster-z2-r3-purokcenter-1', lat: 8.373483, lng: 124.847183, ddm: "8° 22.4090' N, 124° 50.8310' E", houseLocation: 'Along Barangay Road' },
+    { zone: 'Zone 2', prefix: 'Z2-R3', route: 'Route 3 - Purok Center Area', no: 10, name: 'Emata, Agustin',    clusterId: 'cluster-z2-r3-purokcenter-1', lat: 8.373483, lng: 124.847183, ddm: "8° 22.4090' N, 124° 50.8310' E", houseLocation: 'Along Barangay Road' },
+    { zone: 'Zone 2', prefix: 'Z2-R3', route: 'Route 3 - Purok Center Area', no: 11, name: 'Lomoljo, Charlito', clusterId: 'cluster-z2-r3-purokcenter-1', lat: 8.373483, lng: 124.847183, ddm: "8° 22.4090' N, 124° 50.8310' E", houseLocation: 'Along Barangay Road' }
   ];
 
   async function seedRoute1DapitonIfMissing(force = false) {
     if (!window.db) return false;
     await window.db.ready();
 
-    const FLAG_KEY = 'dicklum_compass_routes_pinned_v2';
+    const FLAG_KEY = 'dicklum_compass_routes_pinned_v3';
     if (!force && localStorage.getItem(FLAG_KEY) === 'true') {
       return false;
     }
@@ -161,7 +183,7 @@
       }
     }
 
-    // Insert Consumers + Clustered Water Meters
+    // Insert Consumers + Water Meters (Clustered or Individual Standalone)
     for (const item of ROUTE_1_ACCOUNTS) {
       const pad = String(item.no).padStart(3, '0');
       const slug = item.prefix.toLowerCase();
@@ -169,6 +191,7 @@
       const meterId = `m-${slug}-${pad}`;
       const accountNo = `DWA-${item.prefix}-${pad}`;
       const meterNo = `WM-${item.prefix}-${pad}`;
+      const isClustered = Boolean(item.clusterId);
 
       const existingConsumer = await window.db.get('consumers', consumerId);
       if (!existingConsumer || force) {
@@ -184,7 +207,7 @@
           householdLng: null,
           notes: `House Location: ${item.houseLocation} | Compass Meter Coords: ${item.ddm}`,
           reminders: `${item.route} • ${item.houseLocation}`,
-          createdAt: '2026-11-24T12:35:00Z'
+          createdAt: '2026-11-24T13:00:00Z'
         });
       }
 
@@ -196,14 +219,14 @@
           consumerId,
           ownerName: item.name,
           zone: item.zone,
-          isClustered: true,
-          clusterId: item.clusterId,
+          isClustered,
+          clusterId: isClustered ? item.clusterId : null,
           meterLat: item.lat,
           meterLng: item.lng,
           initialReading: 0,
           status: 'Active',
           notes: `${item.route} • ${item.ddm} • House: ${item.houseLocation}`,
-          createdAt: '2026-11-24T12:35:00Z'
+          createdAt: '2026-11-24T13:00:00Z'
         });
       }
     }

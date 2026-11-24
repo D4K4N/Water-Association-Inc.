@@ -1038,6 +1038,15 @@
         </div>
       </div>
 
+      <!-- Compass Coordinates (DDM / DMS / Decimal) Direct Parser -->
+      <div class="form-group" style="margin-bottom: 8px;">
+        <label style="font-size: 11px; color: var(--primary-light); font-weight: 600;">Compass Coordinates (e.g. 8° 22.2220' N, 124° 51.1180' E):</label>
+        <div style="display: flex; gap: 6px;">
+          <input type="text" id="pin-compass-coords-input" class="form-control" placeholder="Paste compass DDM or decimal coordinates..." style="font-family: var(--font-mono); font-size: 11.5px;">
+          <button type="button" id="btn-apply-compass-coords" class="btn btn-sm btn-primary" style="white-space: nowrap;">Locate</button>
+        </div>
+      </div>
+
       <!-- Coordinates & Live GPS Locator -->
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 6px;">
         <div class="form-group" style="margin: 0;">
@@ -1878,9 +1887,10 @@
 <script src="js/a4Statement.js?v=30"></script>
 <script src="js/reports.js?v=30"></script>
 <script src="js/backup.js?v=30"></script>
-<script src="js/offlineTileEngine.js?v=30"></script>
-<script src="js/mapEngine.js?v=30"></script>
-<script src="js/maplibreEngine.js?v=34"></script>
+<script src="js/offlineTileEngine.js?v=45"></script>
+<script src="js/mapEngine.js?v=45"></script>
+<script src="js/maplibreEngine.js?v=45"></script>
+<script src="js/route1DapitonData.js?v=45"></script>
 <script src="vendor/tesseract/tesseract.min.js?v=34"></script>
 <script src="js/scanner/meterProfiles.js?v=34"></script>
 <script src="js/scanner/cameraController.js?v=43"></script>
@@ -1888,8 +1898,8 @@
 <script src="js/scanner/digitRecognizer.js?v=41"></script>
 <script src="js/scanner/readingValidator.js?v=40"></script>
 <script src="js/aiMeterScanner.js?v=43"></script>
-<script src="js/otaUpdater.js?v=44"></script>
-<script src="js/app.js?v=34"></script>
+<script src="js/otaUpdater.js?v=45"></script>
+<script src="js/app.js?v=45"></script>
 
 </body>
 </html>

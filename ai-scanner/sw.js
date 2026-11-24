@@ -6,10 +6,10 @@
  * - Automatic background silent updates when internet is available (zero data loss; IndexedDB is never touched)
  */
 
-const CACHE_VERSION = '44';
+const CACHE_VERSION = '45';
 const CACHE_NAME = `dicklum-water-ai-v${CACHE_VERSION}`;
 const OTA_OVERRIDE_CACHE = 'dicklum-ota-override-v1';
-const TILE_CACHE_NAME = 'dicklum-tiles-cache-v2';
+const TILE_CACHE_NAME = 'dicklum-tiles-cache-v3';
 
 const ASSETS_TO_CACHE = [
   './',
@@ -40,6 +40,7 @@ const ASSETS_TO_CACHE = [
   './js/offlineTileEngine.js',
   './js/mapEngine.js',
   './js/maplibreEngine.js',
+  './js/route1DapitonData.js',
   './js/scanner/meterProfiles.js',
   './js/scanner/cameraController.js',
   './js/scanner/meterDetector.js',

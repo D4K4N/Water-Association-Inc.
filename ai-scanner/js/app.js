@@ -66,25 +66,36 @@ class WaterBillingApp {
 
     await window.seedSampleDataIfEmpty();
 
+    // Seed exact Zone 1 · Route 1 - Dapiton Sideblock compass meter locations if not yet pinned
+    let seededRoute1 = false;
+    if (window.CompassCoords && typeof window.CompassCoords.seedRoute1DapitonIfMissing === 'function') {
+      try {
+        seededRoute1 = await window.CompassCoords.seedRoute1DapitonIfMissing();
+      } catch (err) {
+        console.warn('Route 1 Dapiton seed notice:', err);
+      }
+    }
+
     // 2. Load cached records
     await this.refreshDataCache();
 
-    // 3. Initialize Satellite Map Engine (Direct Launch: MapLibre WebGL GPU or Leaflet fallback)
+    // 3. Initialize Satellite Map Engine (Leaflet FieldMapEngine with Google 4K Satellite Hybrid + Bundled Offline Tiles + Long-Press Hover-Relocate)
     const mapContainer = document.getElementById('field-map');
     if (mapContainer) {
-      const MapEngineClass = (typeof window.MapLibreFieldMapEngine !== 'undefined')
-        ? window.MapLibreFieldMapEngine
-        : window.FieldMapEngine;
+      const MapEngineClass = (typeof window.FieldMapEngine !== 'undefined')
+        ? window.FieldMapEngine
+        : window.MapLibreFieldMapEngine;
 
       this.mapEngine = new MapEngineClass(mapContainer, {
-        centerLat: 8.3735,
-        centerLng: 124.8505,
-        zoom: 15.0,
+        centerLat: seededRoute1 ? 8.37050 : 8.37055,
+        centerLng: seededRoute1 ? 124.85212 : 124.85210,
+        zoom: seededRoute1 ? 18.0 : 17.5,
         layer: 'google_hybrid'
       });
 
       this.mapEngine.selectPinCallback = (pin) => this.handlePinSelect(pin);
       this.mapEngine.dropPinCallback = (lat, lng) => this.handleMapTapToPin(lat, lng);
+      this.mapEngine.movePinCallback = (pin, lat, lng) => this.handlePinMove(pin, lat, lng);
 
       [50, 150, 350, 800].forEach(delay => {
         setTimeout(() => {
@@ -727,6 +738,87 @@ class WaterBillingApp {
 
   handleMapTapToPin(lat, lng) {
     this.openDropPinModal(lat, lng);
+  }
+
+  async handlePinMove(pin, newLat, newLng) {
+    if (!pin || isNaN(newLat) || isNaN(newLng)) return;
+    const lat = Number(newLat.toFixed(6));
+    const lng = Number(newLng.toFixed(6));
+
+    try {
+      if (pin.type === 'household') {
+        const consumerId = (pin.data && pin.data.consumerId) || pin.id;
+        const consumer = this.cachedConsumers.find(c => c.id === consumerId);
+        if (consumer) {
+          const prevLat = Number(consumer.householdLat);
+          const prevLng = Number(consumer.householdLng);
+          consumer.householdLat = lat;
+          consumer.householdLng = lng;
+          consumer.updatedAt = new Date().toISOString();
+          await window.db.put('consumers', consumer);
+
+          const linkedMeter = this.cachedMeters.find(m => m.consumerId === consumer.id && !m.isClustered);
+          if (linkedMeter && linkedMeter.meterLat && linkedMeter.meterLng &&
+              Math.abs(Number(linkedMeter.meterLat) - prevLat) < 0.000005 &&
+              Math.abs(Number(linkedMeter.meterLng) - prevLng) < 0.000005) {
+            linkedMeter.meterLat = lat;
+            linkedMeter.meterLng = lng;
+            linkedMeter.updatedAt = new Date().toISOString();
+            await window.db.put('meters', linkedMeter);
+          }
+
+          await this.refreshDataCache();
+          this.syncPinsToMap();
+          this.renderConsumerList();
+          this.autoSyncToOfficePcSilent();
+          this.showToast(`Moved ${consumer.name}'s House pin to ${lat.toFixed(5)}, ${lng.toFixed(5)}`, 2400);
+        }
+      } else if (pin.type === 'meter') {
+        const meterId = (pin.data && pin.data.meterId) || pin.id;
+        const meter = this.cachedMeters.find(m => m.id === meterId);
+        if (meter) {
+          meter.meterLat = lat;
+          meter.meterLng = lng;
+          meter.updatedAt = new Date().toISOString();
+          await window.db.put('meters', meter);
+
+          const consumer = this.cachedConsumers.find(c => c.id === meter.consumerId);
+          const label = (consumer && consumer.name) ? consumer.name : (meter.ownerName || meter.meterNo);
+
+          await this.refreshDataCache();
+          this.syncPinsToMap();
+          this.renderConsumerList();
+          this.autoSyncToOfficePcSilent();
+          this.showToast(`Moved Water Meter (${label}) to ${lat.toFixed(5)}, ${lng.toFixed(5)}`, 2400);
+        }
+      } else if (pin.type === 'cluster') {
+        const clusterId = (pin.data && pin.data.clusterId) || pin.id;
+        const cluster = this.cachedClusters.find(cl => cl.id === clusterId);
+        if (cluster) {
+          cluster.lat = lat;
+          cluster.lng = lng;
+          cluster.updatedAt = new Date().toISOString();
+          await window.db.put('clusters', cluster);
+
+          const clusterMeters = this.cachedMeters.filter(m => m.clusterId === cluster.id);
+          for (const m of clusterMeters) {
+            m.meterLat = lat;
+            m.meterLng = lng;
+            m.updatedAt = new Date().toISOString();
+            await window.db.put('meters', m);
+          }
+
+          await this.refreshDataCache();
+          this.syncPinsToMap();
+          this.renderConsumerList();
+          this.autoSyncToOfficePcSilent();
+          this.showToast(`Moved Clustered Meters (${clusterMeters.length} WM) to ${lat.toFixed(5)}, ${lng.toFixed(5)}`, 2400);
+        }
+      }
+    } catch (err) {
+      console.error('Error saving moved pin location:', err);
+      this.showToast('Could not save new pin location: ' + err.message, 2500);
+    }
   }
 
   openConsumerSheet(consumerId, highlightMeterId = null, pinType = null) {
@@ -6763,6 +6855,36 @@ class WaterBillingApp {
           skipWizard: true,
           targetClusterId: cl.id
         });
+      });
+    }
+
+    const btnApplyCompass = document.getElementById('btn-apply-compass-coords');
+    const inpCompass = document.getElementById('pin-compass-coords-input');
+    const applyCompassCoords = () => {
+      if (!inpCompass || !window.CompassCoords) return;
+      const parsed = window.CompassCoords.parse(inpCompass.value);
+      if (!parsed) {
+        this.showToast("Invalid format. Example: 8° 22.2220' N, 124° 51.1180' E", 2600);
+        return;
+      }
+      const latInput = document.getElementById('pin-lat-input');
+      const lngInput = document.getElementById('pin-lng-input');
+      if (latInput) latInput.value = parsed.lat.toFixed(6);
+      if (lngInput) lngInput.value = parsed.lng.toFixed(6);
+      if (this.mapEngine) {
+        this.mapEngine.panTo(parsed.lat, parsed.lng, 19);
+      }
+      this.showToast(`Compass locked: ${parsed.lat.toFixed(6)}, ${parsed.lng.toFixed(6)}`, 2400);
+    };
+    if (btnApplyCompass) {
+      btnApplyCompass.addEventListener('click', applyCompassCoords);
+    }
+    if (inpCompass) {
+      inpCompass.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          applyCompassCoords();
+        }
       });
     }
 

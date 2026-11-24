@@ -1892,6 +1892,10 @@ html, body {
 .custom-map-pin {
   background: transparent !important;
   border: none !important;
+  touch-action: none !important;
+  -webkit-touch-callout: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
 
 .map-pin {
@@ -1906,6 +1910,8 @@ html, body {
   transition: transform 0.12s ease;
   transform-origin: bottom center;
   rotate: var(--map-counter-rotate, 0deg);
+  touch-action: none !important;
+  -webkit-touch-callout: none !important;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -1914,6 +1920,67 @@ html, body {
 .map-pin.selected,
 .map-pin.search-hovered {
   transform: scale(1.1);
+}
+
+/* Long-Press Hover-to-Relocate Active Pin State */
+.leaflet-marker-icon.is-dragging-pin-marker {
+  z-index: 12000 !important;
+  cursor: grabbing !important;
+}
+
+.map-pin.is-dragging-pin {
+  transform: translateY(-16px) scale(1.25) !important;
+  cursor: grabbing !important;
+  z-index: 12000 !important;
+  filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.75)) !important;
+}
+
+.map-pin.is-dragging-pin .pin-body {
+  border-color: #34D399 !important;
+  box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.48), 0 8px 18px rgba(0, 0, 0, 0.65) !important;
+}
+
+.map-pin.is-dragging-pin .pin-popup-label {
+  display: inline-flex !important;
+  border-color: #34D399 !important;
+}
+
+.pin-drag-crosshair {
+  display: none;
+  position: absolute;
+  bottom: -14px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #34D399;
+  background: rgba(16, 185, 129, 0.35);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.9);
+  pointer-events: none;
+}
+
+.map-pin.is-dragging-pin .pin-drag-crosshair {
+  display: block !important;
+}
+
+.pin-drag-coords-pill {
+  position: absolute;
+  bottom: calc(100% + 28px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(6, 78, 59, 0.96);
+  border: 1px solid #34D399;
+  color: #ECFDF5;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.55);
+  z-index: 30;
 }
 
 .pin-body {

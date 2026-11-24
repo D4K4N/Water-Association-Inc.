@@ -11,9 +11,9 @@
 
 class DicklumOtaUpdater {
   constructor() {
-    this.localVersion = '4.4.0-AI';
-    this.localBuild = Number(localStorage.getItem('dicklum_ai_ota_build_num')) || 44;
-    this.cacheName = 'dicklum-water-ai-v44';
+    this.localVersion = '4.5.0-AI';
+    this.localBuild = Number(localStorage.getItem('dicklum_ai_ota_build_num')) || 45;
+    this.cacheName = 'dicklum-water-ai-v45';
     this.otaOverrideCache = 'dicklum-ota-override-v1';
     this.githubRepo = 'D4K4N/Water-Association-Inc.';
     this.githubBranch = 'ai-scanner';
@@ -41,6 +41,7 @@ class DicklumOtaUpdater {
       { local: './js/offlineTileEngine.js', remote: 'js/offlineTileEngine.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/mapEngine.js', remote: 'js/mapEngine.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/maplibreEngine.js', remote: 'js/maplibreEngine.js', type: 'application/javascript; charset=utf-8' },
+      { local: './js/route1DapitonData.js', remote: 'js/route1DapitonData.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/scanner/meterProfiles.js', remote: 'js/scanner/meterProfiles.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/scanner/cameraController.js', remote: 'js/scanner/cameraController.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/scanner/meterDetector.js', remote: 'js/scanner/meterDetector.js', type: 'application/javascript; charset=utf-8' },

@@ -740,12 +740,26 @@ class OfflineTileEngine {
           done(err, tile);
         };
 
-        // 1. Instant 0ms memory cache hit
+        // 1. Instant 0ms synchronous memory cache hit
         if (self.memoryCache && self.memoryCache.has(key)) {
           tile.onload = () => finishTile(null);
           tile.onerror = () => this._loadLiveOrFallback(tile, coords, finishTile);
           tile.src = self.memoryCache.get(key);
           return tile;
+        }
+
+        // 1B. Instant synchronous Native Android Tile Vault hit (zero async promise delay -> zero black flash!)
+        if (self._hasNativeVault()) {
+          try {
+            const nativeDataUrl = window.AndroidTileVault.getTileDataUrl(normLayer, Number(z), Number(x), Number(y));
+            if (nativeDataUrl && nativeDataUrl.length > 100) {
+              self._rememberInMemoryCache(key, nativeDataUrl);
+              tile.onload = () => finishTile(null);
+              tile.onerror = () => this._loadLiveOrFallback(tile, coords, finishTile);
+              tile.src = nativeDataUrl;
+              return tile;
+            }
+          } catch (_) {}
         }
 
         // 2. Always check IndexedDB & verified bundled tiles FIRST (even when online!)
@@ -919,10 +933,10 @@ class OfflineTileEngine {
 
     const mergedOpts = Object.assign({
       referrerPolicy: 'no-referrer',
-      updateWhenIdle: true,       // Wait until pan settles on weak mobile data to avoid flooding 3G/4G
-      updateWhenZooming: false,   // Only fetch final zoom level so mobile data isn't choked by intermediate zooms
-      updateInterval: 120,
-      keepBuffer: 6               // Optimal mobile memory & network buffer
+      updateWhenIdle: false,      // Stream tiles immediately while panning so zero black gaps appear
+      updateWhenZooming: true,    // Stream tiles during zoom for Google-Maps smoothness
+      updateInterval: 50,
+      keepBuffer: 12              // Wide buffer around viewport + rotated corners
     }, options);
 
     return new OfflineTileLayer(primaryUrl, mergedOpts);

@@ -125,17 +125,38 @@ const LAYER_PROVIDERS = {
         maxZoom: 22,
         maxNativeZoom: 20, // Real native ultra-crisp Google satellite up to zoom 20!
         tileSize: 256,
-        updateWhenZooming: false,
-        updateWhenIdle: true,
-        keepBuffer: 6,
+        updateWhenZooming: true,  // Stream tiles DURING pinch-zoom so zero black boxes appear
+        updateWhenIdle: false,    // Pre-fetch surrounding tiles while panning
+        updateInterval: 50,
+        keepBuffer: 12,           // Wide tile buffer around viewport (covers rotated corners too!)
+        zIndex: 2,
         attribution: '© Google Maps'
+      },
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+    ),
+    createUnderlay: () => createRobustTileLayer(
+      'google_hybrid',
+      'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
+      {
+        subdomains: ['0', '1', '2', '3'],
+        minZoom: 12,
+        maxZoom: 22,
+        minNativeZoom: 14,
+        maxNativeZoom: 15,        // Entire Barangay Diclum fits in ~18 tiles at Z15 — stays painted behind HD tiles forever!
+        tileSize: 256,
+        updateWhenZooming: true,
+        updateWhenIdle: false,
+        keepBuffer: 16,
+        zIndex: 1,
+        attribution: ''
       },
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
     )
   },
   hybrid: {
     name: 'Google Satellite (4K Ultra-HD Hybrid)',
-    createLayer: () => LAYER_PROVIDERS.google_hybrid.createLayer()
+    createLayer: () => LAYER_PROVIDERS.google_hybrid.createLayer(),
+    createUnderlay: () => LAYER_PROVIDERS.google_hybrid.createUnderlay()
   },
   esri_satellite: {
     name: 'ESRI World Imagery (High Resolution)',
@@ -146,12 +167,30 @@ const LAYER_PROVIDERS = {
         maxZoom: 22,
         maxNativeZoom: 19,
         tileSize: 256,
-        updateWhenZooming: false,
-        updateWhenIdle: true,
-        keepBuffer: 6,
+        updateWhenZooming: true,
+        updateWhenIdle: false,
+        updateInterval: 50,
+        keepBuffer: 12,
+        zIndex: 2,
         attribution: '© Esri, Maxar, Earthstar Geographics'
       },
       'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}'
+    ),
+    createUnderlay: () => createRobustTileLayer(
+      'esri_satellite',
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      {
+        minZoom: 12,
+        maxZoom: 22,
+        minNativeZoom: 14,
+        maxNativeZoom: 15,
+        tileSize: 256,
+        updateWhenZooming: true,
+        updateWhenIdle: false,
+        keepBuffer: 16,
+        zIndex: 1,
+        attribution: ''
+      }
     )
   },
   streets: {
@@ -163,9 +202,11 @@ const LAYER_PROVIDERS = {
         subdomains: ['a', 'b', 'c'],
         maxZoom: 22,
         maxNativeZoom: 19,
-        updateWhenZooming: false,
-        updateWhenIdle: true,
-        keepBuffer: 6,
+        updateWhenZooming: true,
+        updateWhenIdle: false,
+        updateInterval: 50,
+        keepBuffer: 12,
+        zIndex: 2,
         attribution: '© OpenStreetMap contributors'
       }
     )
@@ -254,7 +295,7 @@ class FieldMapEngine {
       attributionControl: false, // Hide Leaflet attribution logo banner
       zoomAnimation: true,
       zoomAnimationThreshold: 8,
-      fadeAnimation: true
+      fadeAnimation: false // Eliminates blinking/flashing tile opacity transitions while zooming!
     });
 
     // Create a dedicated non-interactive SVG pane for the Diclum boundary & mask
@@ -368,11 +409,25 @@ class FieldMapEngine {
 
     if (this._activeTileLayer) {
       this._map.removeLayer(this._activeTileLayer);
+      this._activeTileLayer = null;
+    }
+    if (this._baseUnderlayLayer) {
+      this._map.removeLayer(this._baseUnderlayLayer);
+      this._baseUnderlayLayer = null;
+    }
+
+    // Mount persistent Zoom-15 Base Satellite Underlay underneath HD tiles so zooming/panning NEVER shows black boxes!
+    if (typeof config.createUnderlay === 'function') {
+      this._baseUnderlayLayer = config.createUnderlay();
+      this._baseUnderlayLayer.addTo(this._map);
+      this._baseUnderlayLayer.bringToBack();
     }
 
     this._activeTileLayer = config.createLayer();
     this._activeTileLayer.addTo(this._map);
-    this._activeTileLayer.bringToBack();
+    if (!this._baseUnderlayLayer) {
+      this._activeTileLayer.bringToBack();
+    }
   }
 
   // ─── Barangay Diclum (Dicklum) Elastic Red Border Line & Focus Mask ───────

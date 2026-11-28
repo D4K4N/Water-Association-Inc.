@@ -1977,6 +1977,16 @@ body.sunlight-mode .pin-popup-label {
   font-weight: 800 !important;
 }
 
+/* Zero-blink smooth satellite tile rendering (prevents black box flashes during pinch-zoom) */
+.leaflet-tile {
+  transition: none !important;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+.leaflet-container {
+  background: #1b2820 !important;
+}
+
 /* Collapsible Map Extra Tools Drawer */
 .map-extra-tools-drawer {
   display: flex;

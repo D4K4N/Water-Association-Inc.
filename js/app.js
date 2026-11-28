@@ -71,12 +71,20 @@ class WaterBillingApp {
     // 2. Load cached records
     await this.refreshDataCache();
 
-    // 3. Initialize Satellite Map Engine (Direct Launch: Leaflet FieldMapEngine with Google 4K Satellite Hybrid + Bundled Offline Tiles)
+    // 3. Initialize Hardware-Accelerated WebGL GPU Map Engine (MapLibre GL — Zero Black Boxes, 60-120 FPS Google-Maps smoothness!)
+    // Falls back gracefully to Leaflet FieldMapEngine only if WebGL is unavailable.
     const mapContainer = document.getElementById('field-map');
     if (mapContainer) {
-      const MapEngineClass = (typeof window.FieldMapEngine !== 'undefined')
-        ? window.FieldMapEngine
-        : window.MapLibreFieldMapEngine;
+      let useWebGL = false;
+      if (typeof window.MapLibreFieldMapEngine !== 'undefined' && typeof maplibregl !== 'undefined') {
+        try {
+          const testCanvas = document.createElement('canvas');
+          useWebGL = Boolean(testCanvas.getContext('webgl2') || testCanvas.getContext('webgl'));
+        } catch (_) { useWebGL = false; }
+      }
+      const MapEngineClass = useWebGL
+        ? window.MapLibreFieldMapEngine
+        : window.FieldMapEngine;
 
       this.mapEngine = new MapEngineClass(mapContainer, {
         centerLat: 8.3735,

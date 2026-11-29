@@ -392,8 +392,258 @@ class ReportsEngine {
   }
 
   /**
-   * Generates & Downloads a cleanly arranged Microsoft Excel (.xls) Spreadsheet Table
-   * for a specific Zone, Period ('today' | 'month' | 'all'), or Consumer (e.g. Mario)
+   * Pure-JS Zero-Dependency Genuine Office Open XML (.xlsx) Builder
+   * Generates a 100% valid .xlsx ZIP archive that opens cleanly in Microsoft Excel Mobile (Android/iOS),
+   * Excel Desktop, Google Sheets, and WPS Office — 100% offline with zero warnings!
+   */
+  _buildGenuineXlsxUint8Array(sheetTitle, scopeLine, filterLine, headers, dataRows, totalsRow) {
+    const xmlEsc = (val) => String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+
+    const colLetter = (idx) => {
+      let s = '';
+      let n = idx;
+      while (n >= 0) {
+        s = String.fromCharCode((n % 26) + 65) + s;
+        n = Math.floor(n / 26) - 1;
+      }
+      return s;
+    };
+
+    const makeCell = (rowNum, colIdx, value, styleId = 0, forceNumeric = false) => {
+      const ref = `${colLetter(colIdx)}${rowNum}`;
+      if (forceNumeric && typeof value === 'number' && !isNaN(value)) {
+        return `<c r="${ref}" s="${styleId}"><v>${value}</v></c>`;
+      }
+      return `<c r="${ref}" t="inlineStr" s="${styleId}"><is><t>${xmlEsc(value)}</t></is></c>`;
+    };
+
+    const xmlRows = [];
+    // Row 1: Title Banner
+    xmlRows.push(`<row r="1" ht="24" customHeight="1">${makeCell(1, 0, sheetTitle, 1)}</row>`);
+    // Row 2: Scope & Filter Metadata
+    xmlRows.push(`<row r="2" ht="18" customHeight="1">${makeCell(2, 0, scopeLine, 2)}${makeCell(2, 6, filterLine, 2)}</row>`);
+    // Row 3: Column Headers
+    xmlRows.push(
+      `<row r="3" ht="22" customHeight="1">${headers.map((h, i) => makeCell(3, i, h, 3)).join('')}</row>`
+    );
+
+    // Data Rows (Row 4+)
+    let rNum = 4;
+    const numericCols = new Set([0, 7, 8, 9, 10]); // #, Prev, Curr, Usage, Bill
+    for (const row of dataRows) {
+      const cells = row.map((val, cIdx) => {
+        const isNum = numericCols.has(cIdx) && typeof val === 'number' && !isNaN(val);
+        const styleId = cIdx === 10 ? 5 : (isNum ? 4 : 6);
+        return makeCell(rNum, cIdx, val, styleId, isNum);
+      }).join('');
+      xmlRows.push(`<row r="${rNum}">${cells}</row>`);
+      rNum++;
+    }
+
+    // Totals Row
+    if (totalsRow && totalsRow.length > 0) {
+      const cells = totalsRow.map((val, cIdx) => {
+        const isNum = typeof val === 'number' && !isNaN(val);
+        return makeCell(rNum, cIdx, val, 7, isNum);
+      }).join('');
+      xmlRows.push(`<row r="${rNum}" ht="20" customHeight="1">${cells}</row>`);
+    }
+
+    const lastCol = colLetter(Math.max(0, headers.length - 1));
+    const colWidths = [5, 26, 15, 14, 14, 22, 19, 12, 12, 12, 14, 13, 20, 20, 24, 13];
+    const colsXml = colWidths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('');
+
+    const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <cols>${colsXml}</cols>
+  <sheetData>${xmlRows.join('')}</sheetData>
+  <mergeCells count="3">
+    <mergeCell ref="A1:${lastCol}1"/>
+    <mergeCell ref="A2:F2"/>
+    <mergeCell ref="G2:${lastCol}2"/>
+  </mergeCells>
+</worksheet>`;
+
+    const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1">
+    <numFmt numFmtId="164" formatCode="#,##0.00"/>
+  </numFmts>
+  <fonts count="5">
+    <font><sz val="10"/><name val="Calibri"/></font>
+    <font><b/><sz val="13"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="6">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF0F172A"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF0F766E"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFCBD5E1"/></left>
+      <right style="thin"><color rgb="FFCBD5E1"/></right>
+      <top style="thin"><color rgb="FFCBD5E1"/></top>
+      <bottom style="thin"><color rgb="FFCBD5E1"/></bottom>
+      <diagonal/>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="8">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+    <xf numFmtId="0" fontId="3" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="right"/></xf>
+    <xf numFmtId="164" fontId="4" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
+    <xf numFmtId="164" fontId="4" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+  </cellXfs>
+</styleSheet>`;
+
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Dicklum Water Records" sheetId="1" r:id="rId1"/></sheets>
+</workbook>`;
+
+    const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+    const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+    const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>`;
+
+    // Build standard uncompressed (STORE method 0) ZIP archive with valid IEEE CRC32
+    const enc = new TextEncoder();
+    const entries = [
+      { name: '[Content_Types].xml', data: enc.encode(contentTypesXml) },
+      { name: '_rels/.rels', data: enc.encode(rootRelsXml) },
+      { name: 'xl/workbook.xml', data: enc.encode(workbookXml) },
+      { name: 'xl/_rels/workbook.xml.rels', data: enc.encode(workbookRelsXml) },
+      { name: 'xl/styles.xml', data: enc.encode(stylesXml) },
+      { name: 'xl/worksheets/sheet1.xml', data: enc.encode(sheetXml) }
+    ];
+
+    const crcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      crcTable[i] = c >>> 0;
+    }
+    const crc32 = (bytes) => {
+      let c = 0xFFFFFFFF;
+      for (let i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+      return (c ^ 0xFFFFFFFF) >>> 0;
+    };
+
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    for (const entry of entries) {
+      const nameBytes = enc.encode(entry.name);
+      const crc = crc32(entry.data);
+      const size = entry.data.length;
+
+      const lh = new Uint8Array(30 + nameBytes.length);
+      const lhv = new DataView(lh.buffer);
+      lhv.setUint32(0, 0x04034b50, true);
+      lhv.setUint16(4, 20, true);
+      lhv.setUint16(6, 0, true);
+      lhv.setUint16(8, 0, true); // STORE
+      lhv.setUint16(10, 0, true);
+      lhv.setUint16(12, 0, true);
+      lhv.setUint32(14, crc, true);
+      lhv.setUint32(18, size, true);
+      lhv.setUint32(22, size, true);
+      lhv.setUint16(26, nameBytes.length, true);
+      lhv.setUint16(28, 0, true);
+      lh.set(nameBytes, 30);
+
+      localParts.push(lh, entry.data);
+
+      const ch = new Uint8Array(46 + nameBytes.length);
+      const chv = new DataView(ch.buffer);
+      chv.setUint32(0, 0x02014b50, true);
+      chv.setUint16(4, 20, true);
+      chv.setUint16(6, 20, true);
+      chv.setUint16(8, 0, true);
+      chv.setUint16(10, 0, true);
+      chv.setUint16(12, 0, true);
+      chv.setUint16(14, 0, true);
+      chv.setUint32(16, crc, true);
+      chv.setUint32(20, size, true);
+      chv.setUint32(24, size, true);
+      chv.setUint16(28, nameBytes.length, true);
+      chv.setUint16(30, 0, true);
+      chv.setUint16(32, 0, true);
+      chv.setUint16(34, 0, true);
+      chv.setUint16(36, 0, true);
+      chv.setUint32(38, 0, true);
+      chv.setUint32(42, offset, true);
+      ch.set(nameBytes, 46);
+
+      centralParts.push(ch);
+      offset += lh.length + entry.data.length;
+    }
+
+    const centralSize = centralParts.reduce((acc, p) => acc + p.length, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, centralSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+
+    const totalLen = offset + centralSize + eocd.length;
+    const out = new Uint8Array(totalLen);
+    let pos = 0;
+    for (const p of localParts) { out.set(p, pos); pos += p.length; }
+    for (const p of centralParts) { out.set(p, pos); pos += p.length; }
+    out.set(eocd, pos);
+    return out;
+  }
+
+  _uint8ToBase64(bytes) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return typeof btoa === 'function' ? btoa(bin) : Buffer.from(bytes).toString('base64');
+  }
+
+  /**
+   * Generates & Downloads a genuine Microsoft Excel (.xlsx) Spreadsheet Table
+   * Compatible with Microsoft Excel Mobile (Android/iOS), Excel Desktop, Google Sheets & WPS Office!
    */
   downloadExcelReport(opts = {}) {
     const {
@@ -432,113 +682,104 @@ class ReportsEngine {
     let totalVolume = 0;
     let totalBilled = 0;
 
-    const tableRows = rows.map((r, idx) => {
-      totalVolume += r.consumption;
-      totalBilled += r.totalAmountDue;
+    const headers = [
+      '#',
+      'Consumer / Water Meter Owner',
+      'Account No.',
+      'Water Meter # (WM)',
+      'Zone',
+      'Address',
+      'Reading / Event Date',
+      'Prev Reading (m3)',
+      'Curr Reading (m3)',
+      'Consumption (m3)',
+      'Current Bill (PHP)',
+      'Service Status',
+      'Na Cut-Off (Date & Time)',
+      'Na Reconnect (Date & Time)',
+      'Meter Condition / Issue',
+      'Payment Status'
+    ];
+
+    const dataRows = rows.map((r, idx) => {
+      totalVolume += Number(r.consumption || 0);
+      totalBilled += Number(r.totalAmountDue || 0);
       const d = new Date(r.dateIso);
       const dateStr = !isNaN(d.getTime())
         ? `${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
         : '';
-      return `
-        <tr>
-          <td style="text-align:center; border:1px solid #CBD5E1; padding:6px;">${idx + 1}</td>
-          <td style="font-weight:bold; border:1px solid #CBD5E1; padding:6px;">${r.consumerName}</td>
-          <td style="border:1px solid #CBD5E1; padding:6px;">${r.accountNo}</td>
-          <td style="font-weight:bold; color:#1D4ED8; border:1px solid #CBD5E1; padding:6px;">${r.meterNo}</td>
-          <td style="border:1px solid #CBD5E1; padding:6px;">${r.zone}</td>
-          <td style="border:1px solid #CBD5E1; padding:6px;">${r.address}</td>
-          <td style="border:1px solid #CBD5E1; padding:6px;">${dateStr}</td>
-          <td style="text-align:right; border:1px solid #CBD5E1; padding:6px;">${r.previousReading}</td>
-          <td style="text-align:right; font-weight:bold; border:1px solid #CBD5E1; padding:6px;">${r.currentReading}</td>
-          <td style="text-align:right; font-weight:bold; color:#0F766E; border:1px solid #CBD5E1; padding:6px;">${r.consumption}</td>
-          <td style="text-align:right; font-weight:bold; border:1px solid #CBD5E1; padding:6px;">${r.totalAmountDue.toFixed(2)}</td>
-          <td style="text-align:center; font-weight:bold; color:${r.serviceStatus === 'CUT-OFF' ? '#DC2626' : '#059669'}; border:1px solid #CBD5E1; padding:6px;">${r.serviceStatus || 'ACTIVE'}</td>
-          <td style="border:1px solid #CBD5E1; padding:6px; color:${r.cutOffAt ? '#DC2626' : '#64748B'};">${r.cutOffFormatted || '—'}</td>
-          <td style="border:1px solid #CBD5E1; padding:6px; color:${r.reconnectedAt ? '#059669' : '#64748B'};">${r.reconnectedFormatted || '—'}</td>
-          <td style="border:1px solid #CBD5E1; padding:6px; color:${r.meterCondition && r.meterCondition !== 'Operational' ? '#B45309' : '#334155'};">${r.meterConditionFormatted || 'Operational'}</td>
-          <td style="text-align:center; border:1px solid #CBD5E1; padding:6px;">${r.paymentStatus}</td>
-        </tr>
-      `;
-    }).join('');
+      return [
+        idx + 1,
+        r.consumerName || '',
+        r.accountNo || '',
+        r.meterNo || '',
+        r.zone || '',
+        r.address || '',
+        dateStr,
+        Number(r.previousReading || 0),
+        Number(r.currentReading || 0),
+        Number(r.consumption || 0),
+        Number(Number(r.totalAmountDue || 0).toFixed(2)),
+        r.serviceStatus || 'ACTIVE',
+        r.cutOffFormatted || '—',
+        r.reconnectedFormatted || '—',
+        r.meterConditionFormatted || 'Operational',
+        r.paymentStatus || ''
+      ];
+    });
 
-    const excelHtml = `
-      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
-      <head>
-        <meta charset="UTF-8">
-        <!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Dicklum Water Records</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->
-      </head>
-      <body style="font-family: Arial, sans-serif; font-size: 12px;">
-        <table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;">
-          <tr>
-            <td colspan="16" style="background:#0F172A; color:#FFFFFF; font-size:15px; font-weight:bold; padding:10px;">
-              DICKLUM WATER ASSOCIATION, INC. — OFFICIAL METER READING, BILLING &amp; SERVICE HISTORY RECORDS
-            </td>
-          </tr>
-          <tr>
-            <td colspan="8" style="background:#F1F5F9; font-weight:bold;">Scope / Zone: ${titleScope}</td>
-            <td colspan="8" style="background:#F1F5F9; font-weight:bold;">Filter: ${periodLabel}</td>
-          </tr>
-          <tr style="background:#0F766E; color:#FFFFFF; font-weight:bold; text-align:center;">
-            <th>#</th>
-            <th>Consumer / Water Meter Owner</th>
-            <th>Account No.</th>
-            <th>Water Meter # (WM)</th>
-            <th>Zone</th>
-            <th>Address</th>
-            <th>Reading / Event Date</th>
-            <th>Previous Reading (m³)</th>
-            <th>Current Reading (m³)</th>
-            <th>Consumption (m³)</th>
-            <th>Current Bill (PHP)</th>
-            <th>Service Status</th>
-            <th>Na Cut-Off (Date &amp; Time)</th>
-            <th>Na Reconnect (Date &amp; Time)</th>
-            <th>Meter Condition / Issue (Guba / Gi-lumot)</th>
-            <th>Payment Status</th>
-          </tr>
-          ${tableRows}
-          <tr style="background:#FEF3C7; font-weight:bold;">
-            <td colspan="9" style="text-align:right; padding:6px;">TOTALS (${rows.length} record${rows.length === 1 ? '' : 's'}):</td>
-            <td style="text-align:right; padding:6px;">${totalVolume} m³</td>
-            <td style="text-align:right; padding:6px;">PHP ${totalBilled.toFixed(2)}</td>
-            <td colspan="5"></td>
-          </tr>
-        </table>
-      </body>
-      </html>
-    `;
+    const totalsRow = [
+      '', '', '', '', '', '', '', '',
+      `TOTALS (${rows.length}):`,
+      totalVolume,
+      Number(totalBilled.toFixed(2)),
+      '', '', '', '', ''
+    ];
+
+    const xlsxBytes = this._buildGenuineXlsxUint8Array(
+      'DICKLUM WATER ASSOCIATION, INC. — OFFICIAL METER READING, BILLING & SERVICE RECORDS',
+      `Scope / Zone: ${titleScope}`,
+      `Filter: ${periodLabel}`,
+      headers,
+      dataRows,
+      totalsRow
+    );
 
     const cleanScope = (targetConsumer ? targetConsumer.name : zone).replace(/[^a-zA-Z0-9_-]/g, '_');
     const datePart = new Date().toISOString().slice(0, 10);
-    const filename = `Dicklum_${cleanScope}_${periodMode}_${datePart}.xls`;
+    const filename = `Dicklum_${cleanScope}_${periodMode}_${datePart}.xlsx`;
+    const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-    // 1. Native Android APK Direct Save to Downloads/DicklumWater/ (100% Offline, Zero Browser Needed!)
+    // 1. Native Android APK Direct Save to Downloads/DicklumWater/ (Genuine binary .xlsx!)
     if (typeof window !== 'undefined' && window.AndroidBackupBridge && typeof window.AndroidBackupBridge.saveFileToDownloads === 'function') {
       try {
-        const rawRes = window.AndroidBackupBridge.saveFileToDownloads(filename, '\ufeff' + excelHtml, 'application/vnd.ms-excel', false);
+        const b64 = this._uint8ToBase64(xlsxBytes);
+        const rawRes = window.AndroidBackupBridge.saveFileToDownloads(filename, b64, mime, true);
         const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
         if (parsed && parsed.ok) {
           return { count: rows.length, filename, savedPath: parsed.path || `Downloads/DicklumWater/${filename}`, method: 'android-downloads-folder' };
         }
       } catch (nativeErr) {
-        console.warn('Android Excel save notice:', nativeErr);
+        console.warn('Android Excel (.xlsx) save notice:', nativeErr);
       }
     }
 
-    // 2. Desktop / Mobile Browser Fallback (with 60s Blob retention)
-    const blob = new Blob(['\ufeff', excelHtml], { type: 'application/vnd.ms-excel;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      try { document.body.removeChild(a); } catch (_) {}
-      try { URL.revokeObjectURL(url); } catch (_) {}
-    }, 60000);
+    // 2. Desktop / Mobile Browser Download (Genuine .xlsx Blob with 60s retention)
+    if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+      const blob = new Blob([xlsxBytes], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        try { document.body.removeChild(a); } catch (_) {}
+        try { URL.revokeObjectURL(url); } catch (_) {}
+      }, 60000);
+    }
 
-    return { count: rows.length, filename, method: 'browser-download' };
+    return { count: rows.length, filename, method: 'browser-download', bytes: xlsxBytes.length };
   }
 
   /**

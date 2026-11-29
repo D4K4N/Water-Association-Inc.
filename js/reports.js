@@ -1010,6 +1010,113 @@ ${sharedStrings.map(s => `<si><t xml:space="preserve">${xmlEsc(s)}</t></si>`).jo
   }
 
   /**
+   * Universal Word / Google Docs / WPS Office (.rtf) Table Document Generator
+   * 100% offline, opens cleanly in Microsoft Word (Android/Desktop), Google Docs, WPS Office, and LibreOffice Writer!
+   */
+  downloadWordDocReport(opts = {}) {
+    const {
+      zone = 'ALL',
+      periodMode = 'today',
+      consumerId = '',
+      consumers = [],
+      meters = [],
+      bills = [],
+      readings = [],
+      activeBillingPeriod = 'October 2026'
+    } = opts;
+
+    const rows = this.filterRecords({
+      zone, periodMode, consumerId, consumers, meters, bills, readings, activeBillingPeriod
+    });
+
+    const targetConsumer = consumerId ? (consumers || []).find(c => c.id === consumerId) : null;
+    const periodLabel = periodMode === 'today'
+      ? `Today (${new Date().toLocaleDateString()})`
+      : periodMode === 'month'
+        ? `This Month (${activeBillingPeriod})`
+        : 'All Records';
+    const scopeLabel = targetConsumer
+      ? `${targetConsumer.name} (${targetConsumer.accountNo})`
+      : (zone === 'ALL' ? 'All Zones (Zones 1-4)' : zone);
+
+    const rtfEsc = (s) => String(s ?? '')
+      .replace(/[^\x20-\x7E]/g, ' ')
+      .replace(/\\/g, '\\\\')
+      .replace(/\{/g, '\\{')
+      .replace(/\}/g, '\\}');
+
+    // Landscape A4 in twips: 16838 x 11906
+    const colRight = [500, 3100, 4500, 5800, 7000, 7800, 8600, 9400, 10500, 12100, 13700, 15800];
+    const rowDef = (cells, isHeader = false) => {
+      const defs = colRight.map(x => `\\clbrdrt\\brdrs\\brdrw10\\clbrdrl\\brdrs\\brdrw10\\clbrdrb\\brdrs\\brdrw10\\clbrdrr\\brdrs\\brdrw10\\cellx${x}`).join('');
+      const body = cells.map(c => `\\intbl ${isHeader ? '\\b ' : ''}${rtfEsc(c)}${isHeader ? '\\b0' : ''}\\cell`).join('');
+      return `\\trowd\\trgaph60${defs}${body}\\row\n`;
+    };
+
+    let totalVolume = 0;
+    let totalBilled = 0;
+    let rtf = '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Calibri;}}\\landscape\\paperw16838\\paperh11906\\margl500\\margr500\\margt500\\margb500\n';
+    rtf += `\\f0\\fs24\\b ${rtfEsc('DICKLUM WATER ASSOCIATION, INC. — OFFICIAL READING, BILLING & SERVICE REPORT')}\\b0\\par\n`;
+    rtf += `\\fs18 ${rtfEsc(`Scope: ${scopeLabel}   |   Filter: ${periodLabel}   |   Total Records: ${rows.length}   |   Generated: ${new Date().toLocaleString()}`)}\\par\\par\n`;
+    rtf += '\\fs16\n';
+    rtf += rowDef(['#', 'Consumer / Owner', 'Account #', 'Meter #', 'Zone', 'Prev', 'Curr', 'Usage', 'Bill (PHP)', 'Na Cut-Off', 'Na Reconnect', 'Condition / Status'], true);
+
+    rows.forEach((r, idx) => {
+      totalVolume += Number(r.consumption || 0);
+      totalBilled += Number(r.totalAmountDue || 0);
+      rtf += rowDef([
+        idx + 1,
+        r.consumerName || '',
+        r.accountNo || '',
+        r.meterNo || '',
+        r.zone || '',
+        r.previousReading || 0,
+        r.currentReading || 0,
+        r.consumption || 0,
+        Number(r.totalAmountDue || 0).toFixed(2),
+        r.cutOffFormatted && r.cutOffFormatted !== '—' ? r.cutOffFormatted : '-',
+        r.reconnectedFormatted && r.reconnectedFormatted !== '—' ? r.reconnectedFormatted : '-',
+        r.meterCondition && r.meterCondition !== 'Operational' ? r.meterConditionFormatted : (r.serviceStatus || 'ACTIVE')
+      ], false);
+    });
+
+    rtf += `\\par\\fs18\\b ${rtfEsc(`TOTALS (${rows.length} records):   Total Usage = ${totalVolume.toLocaleString()} m3   |   Total Billed = PHP ${totalBilled.toFixed(2)}`)}\\b0\\par\n}`;
+
+    const cleanScope = (targetConsumer ? targetConsumer.name : zone).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const datePart = new Date().toISOString().slice(0, 10);
+    const filename = `Dicklum_${cleanScope}_${periodMode}_${datePart}.rtf`;
+    const mime = 'application/rtf';
+
+    if (typeof window !== 'undefined' && window.AndroidBackupBridge && typeof window.AndroidBackupBridge.saveFileToDownloads === 'function') {
+      try {
+        const rawRes = window.AndroidBackupBridge.saveFileToDownloads(filename, rtf, mime, false);
+        const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+        if (parsed && parsed.ok) {
+          return { count: rows.length, filename, savedPath: parsed.path || `Downloads/DicklumWater/${filename}`, method: 'android-downloads-folder' };
+        }
+      } catch (e) {
+        console.warn('Android Word/RTF save notice:', e);
+      }
+    }
+
+    if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+      const blob = new Blob([rtf], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        try { document.body.removeChild(a); } catch (_) {}
+        try { URL.revokeObjectURL(url); } catch (_) {}
+      }, 60000);
+    }
+
+    return { count: rows.length, filename, method: 'browser-download', bytes: rtf.length };
+  }
+
+  /**
    * Generates Monthly Billing & Revenue Summary Report
    */
   generateBillingSummaryHTML(billingPeriod, bills = [], consumers = [], meters = []) {

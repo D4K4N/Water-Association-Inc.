@@ -6630,12 +6630,27 @@ class WaterBillingApp {
       this.openConsumerDirectoryReport();
     });
 
+    const buildFallbackReportOpts = async () => {
+      if (this._lastReportOpts) return this._lastReportOpts;
+      const allReadings = await window.db.getAll('readings');
+      return {
+        zone: 'ALL',
+        periodMode: 'all',
+        consumerId: '',
+        consumers: this.cachedConsumers,
+        meters: this.cachedMeters,
+        bills: this.cachedBills,
+        readings: allReadings,
+        activeBillingPeriod: this.activeBillingPeriod
+      };
+    };
+
     const btnDownloadReport = document.getElementById('btn-download-report-pdf');
     if (btnDownloadReport) {
       btnDownloadReport.addEventListener('click', async () => {
-        // Use instant Pure-Vector PDF generator for Zone/Consumer reports (0.1s for 788+ rows, ZERO freeze!)
-        if (this._lastReportOpts && window.reportsEngine && typeof window.reportsEngine.downloadVectorPdfReport === 'function') {
-          const res = window.reportsEngine.downloadVectorPdfReport(this._lastReportOpts);
+        if (window.reportsEngine && typeof window.reportsEngine.downloadVectorPdfReport === 'function') {
+          const opts = await buildFallbackReportOpts();
+          const res = window.reportsEngine.downloadVectorPdfReport(opts);
           const dest = res.savedPath ? `Saved to ${res.savedPath}` : `Downloaded ${res.filename}`;
           this.showToast(`${dest} (${res.count} records • ${res.pages} pages)!`, 4000);
           return;
@@ -6645,6 +6660,30 @@ class WaterBillingApp {
         const rawTitle = document.getElementById('report-modal-title')?.textContent || 'Dicklum_Report';
         const filename = rawTitle.replace(/[^a-zA-Z0-9_-]/g, '_') + '.pdf';
         await this.downloadElementAsPdf(el, filename);
+      });
+    }
+
+    const btnDownloadReportWord = document.getElementById('btn-download-report-word');
+    if (btnDownloadReportWord) {
+      btnDownloadReportWord.addEventListener('click', async () => {
+        if (window.reportsEngine && typeof window.reportsEngine.downloadWordDocReport === 'function') {
+          const opts = await buildFallbackReportOpts();
+          const res = window.reportsEngine.downloadWordDocReport(opts);
+          const dest = res.savedPath ? `Saved to ${res.savedPath}` : `Downloaded ${res.filename}`;
+          this.showToast(`Word/Docs ready: ${dest} (${res.count} records)!`, 4000);
+        }
+      });
+    }
+
+    const btnDownloadReportExcel = document.getElementById('btn-download-report-excel');
+    if (btnDownloadReportExcel) {
+      btnDownloadReportExcel.addEventListener('click', async () => {
+        if (window.reportsEngine && typeof window.reportsEngine.downloadExcelReport === 'function') {
+          const opts = await buildFallbackReportOpts();
+          const res = window.reportsEngine.downloadExcelReport(opts);
+          const dest = res.savedPath ? `Saved to ${res.savedPath}` : `Downloaded ${res.filename}`;
+          this.showToast(`Excel ready: ${dest} (${res.count} records)!`, 4000);
+        }
       });
     }
 

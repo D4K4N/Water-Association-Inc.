@@ -1,9 +1,9 @@
 {
   "appName": "Dicklum Water Billing & Field Operations",
-  "version": "4.3.0",
-  "buildNumber": 43,
-  "cacheName": "dicklum-water-v43",
-  "releasedAt": "2026-11-29T14:55:00+08:00",
+  "version": "4.4.0",
+  "buildNumber": 44,
+  "cacheName": "dicklum-water-v44",
+  "releasedAt": "2026-11-29T16:48:00+08:00",
   "githubRepo": "D4K4N/Water-Association-Inc.",
   "githubBranch": "main",
   "apkDownloadUrl": "https://github.com/D4K4N/Water-Association-Inc./releases/latest/download/Dicklum-Water-Billing.apk",

@@ -1617,7 +1617,9 @@
         this._userHeading = target;
       } else {
         let delta = ((target - this._userHeading + 540) % 360) - 180;
-        this._userHeading = (this._userHeading + delta * 0.35 + 360) % 360;
+        // 2.5° deadband eliminates magnetic sensor twitching when holding phone steady
+        if (Math.abs(delta) < 2.5) return;
+        this._userHeading = (this._userHeading + delta * 0.22 + 360) % 360;
       }
 
       if (this._userGps) {
@@ -1626,7 +1628,9 @@
 
       const cone = document.getElementById('gps-marker-cone');
       if (cone) {
-        cone.style.transform = `rotate(${this._userHeading.toFixed(1)}deg)`;
+        const mapBearing = (this._map && typeof this._map.getBearing === 'function') ? this._map.getBearing() : (this._bearing || 0);
+        const visualDeg = (this._userHeading - mapBearing + 360) % 360;
+        cone.style.transform = `rotate(${visualDeg.toFixed(1)}deg)`;
       }
     }
 
@@ -1642,7 +1646,8 @@
           lng
         );
 
-        if (movedDist >= 0.8 && (heading == null || isNaN(heading)) && !this._hasCompassHeading) {
+        // Require a genuine walking step (>= 3.5m) before inferring movement heading without compass
+        if (movedDist >= 3.5 && (heading == null || isNaN(heading)) && !this._hasCompassHeading) {
           const dLon = (lng - this._lastGpsRenderPos.lng) * Math.PI / 180;
           const lat1 = this._lastGpsRenderPos.lat * Math.PI / 180;
           const lat2 = lat * Math.PI / 180;
@@ -1652,7 +1657,8 @@
           this.setUserHeading(moveBrng, false);
         }
 
-        if (movedDist < 0.25) {
+        // 1.2m visual dead-zone keeps the blue dot rock-steady while standing still
+        if (movedDist < 1.2) {
           lat = this._lastGpsRenderPos.lat;
           lng = this._lastGpsRenderPos.lng;
         } else {
@@ -1676,11 +1682,13 @@
         this._renderDicklumBoundary();
       }
 
-      const deg = (this._userHeading || 0).toFixed(1);
+      const mapBearing = (this._map && typeof this._map.getBearing === 'function') ? this._map.getBearing() : (this._bearing || 0);
+      const deg = ((this._userHeading || 0) - mapBearing + 360) % 360;
+      const degStr = deg.toFixed(1);
       if (!this._gpsMarker) {
         const gpsHtml = `
           <div class="gps-new-marker-wrap">
-            <div class="gps-new-beam-rotator" id="gps-marker-cone" style="transform:rotate(${deg}deg);">
+            <div class="gps-new-beam-rotator" id="gps-marker-cone" style="transform:rotate(${degStr}deg);transition:transform 0.22s linear;">
               <svg class="gps-new-beam-svg" width="88" height="88" viewBox="0 0 88 88" aria-hidden="true">
                 <defs>
                   <radialGradient id="gpsNewBeamGrad" cx="44" cy="44" r="42" gradientUnits="userSpaceOnUse">
@@ -1715,7 +1723,7 @@
       } else {
         this._gpsMarker.setLngLat([lng, lat]);
         const cone = document.getElementById('gps-marker-cone');
-        if (cone) cone.style.transform = `rotate(${deg}deg)`;
+        if (cone) cone.style.transform = `rotate(${degStr}deg)`;
       }
     }
 

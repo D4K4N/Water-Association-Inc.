@@ -1627,18 +1627,33 @@ class WaterBillingApp {
   _startCompassTracking() {
     if (this._compassListenerBound) return;
     this._compassListenerBound = true;
+    this._hasAbsoluteCompass = false;
+
+    this._onDeviceOrientationAbsolute = (e) => {
+      if (e.alpha === null || e.alpha === undefined || isNaN(e.alpha)) return;
+      this._hasAbsoluteCompass = true;
+      const screenAngle = (window.screen && window.screen.orientation && window.screen.orientation.angle)
+        || window.orientation
+        || 0;
+      const compassHeading = (360 - Number(e.alpha) + Number(screenAngle) + 360) % 360;
+      if (this.mapEngine) {
+        this.mapEngine.setUserHeading(compassHeading, true);
+      }
+    };
 
     this._onDeviceOrientation = (e) => {
+      // Never let relative non-absolute gyro readings fight true magnetic North!
+      if (this._hasAbsoluteCompass) return;
       let compassHeading = null;
       if (typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading)) {
         // iOS Safari hardware compass heading (0° = North, 90° = East)
         compassHeading = e.webkitCompassHeading;
-      } else if (e.alpha !== null && e.alpha !== undefined && !isNaN(e.alpha)) {
-        // Android / Chrome orientation alpha (counter-clockwise from North)
+      } else if (e.absolute === true && e.alpha !== null && e.alpha !== undefined && !isNaN(e.alpha)) {
+        // Android / Chrome absolute orientation alpha (counter-clockwise from North)
         const screenAngle = (window.screen && window.screen.orientation && window.screen.orientation.angle)
           || window.orientation
           || 0;
-        compassHeading = (360 - Number(e.alpha) + Number(screenAngle)) % 360;
+        compassHeading = (360 - Number(e.alpha) + Number(screenAngle) + 360) % 360;
       }
 
       if (compassHeading !== null && this.mapEngine) {
@@ -1647,7 +1662,7 @@ class WaterBillingApp {
     };
 
     if ('ondeviceorientationabsolute' in window) {
-      window.addEventListener('deviceorientationabsolute', this._onDeviceOrientation, true);
+      window.addEventListener('deviceorientationabsolute', this._onDeviceOrientationAbsolute, true);
     }
     window.addEventListener('deviceorientation', this._onDeviceOrientation, true);
   }
@@ -1655,8 +1670,11 @@ class WaterBillingApp {
   _stopCompassTracking() {
     if (!this._compassListenerBound) return;
     this._compassListenerBound = false;
+    this._hasAbsoluteCompass = false;
+    if (this._onDeviceOrientationAbsolute) {
+      window.removeEventListener('deviceorientationabsolute', this._onDeviceOrientationAbsolute, true);
+    }
     if (this._onDeviceOrientation) {
-      window.removeEventListener('deviceorientationabsolute', this._onDeviceOrientation, true);
       window.removeEventListener('deviceorientation', this._onDeviceOrientation, true);
     }
   }
@@ -1712,28 +1730,93 @@ class WaterBillingApp {
 
     this._startCompassTracking();
 
-    // Track whether we've centered on real device location, best accuracy, and Kalman smoothing state
+    // Track whether we've centered on real device location, best accuracy, and anti-jitter Kalman state
     this._gpsPannedOnce = false;
     this._bestGpsAccuracy = Infinity;
     this._kalmanGps = null;
+    this._gpsOutlierCount = 0;
 
-    const smoothGps = (rawLat, rawLng, rawAcc) => {
-      const acc = Math.max(2, Number(rawAcc) || 20);
+    const haversineM = (lat1, lon1, lat2, lon2) => {
+      const R = 6371000;
+      const p1 = lat1 * Math.PI / 180;
+      const p2 = lat2 * Math.PI / 180;
+      const dp = (lat2 - lat1) * Math.PI / 180;
+      const dl = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dp / 2) * Math.sin(dp / 2) +
+                Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
+
+    const smoothGps = (rawLat, rawLng, rawAcc, rawSpeed) => {
+      const acc = Math.max(2, Number(rawAcc) || 25);
+      const speed = (rawSpeed != null && !isNaN(rawSpeed) && rawSpeed >= 0) ? Number(rawSpeed) : null;
       const now = Date.now();
-      if (!this._kalmanGps || (now - this._kalmanGps.ts) > 15000 || acc > 80) {
-        this._kalmanGps = { lat: rawLat, lng: rawLng, variance: acc * acc, ts: now };
-        return { lat: rawLat, lng: rawLng };
+
+      // Initial cold fix (reject absurd >200m garbage)
+      if (!this._kalmanGps) {
+        if (acc > 200) return null;
+        this._kalmanGps = { lat: rawLat, lng: rawLng, variance: acc * acc, acc, ts: now };
+        this._gpsOutlierCount = 0;
+        return { lat: rawLat, lng: rawLng, acc };
       }
-      const dtSec = Math.max(0.2, (now - this._kalmanGps.ts) / 1000);
-      // Walking speed process noise (~2.2 m/s) so walking has ZERO lag while stationary jitter is filtered out
-      const q = dtSec * 2.2 * 2.2;
+
+      const dtSec = Math.max(0.25, (now - this._kalmanGps.ts) / 1000);
+      const prevAcc = this._kalmanGps.acc || 25;
+
+      // 1. NEVER let a bad coarse fix (>45m) overwrite a good tight GPS lock (<=25m) within 15s!
+      if (dtSec < 15 && prevAcc <= 25 && acc > Math.max(45, prevAcc * 2.5)) {
+        return null;
+      }
+
+      // 2. If signal was completely lost for >25s, re-seed cleanly if accuracy is reasonable
+      if (dtSec > 25) {
+        if (acc > 100) return null;
+        this._kalmanGps = { lat: rawLat, lng: rawLng, variance: acc * acc, acc, ts: now };
+        this._gpsOutlierCount = 0;
+        return { lat: rawLat, lng: rawLng, acc };
+      }
+
+      const distM = haversineM(this._kalmanGps.lat, this._kalmanGps.lng, rawLat, rawLng);
+
+      // 3. Teleportation / Multipath Spike Guard:
+      // Walking/field speed is <12 m/s; reject sudden huge jumps unless accuracy is dramatically better
+      // OR 3 consecutive fixes confirm we really moved there (e.g. riding motorcycle/tricycle)
+      const maxPlausibleJump = Math.max(28, dtSec * 14);
+      const muchMoreAccurate = acc < (prevAcc * 0.45) && acc <= 20;
+      if (distM > maxPlausibleJump && !muchMoreAccurate) {
+        this._gpsOutlierCount = (this._gpsOutlierCount || 0) + 1;
+        if (this._gpsOutlierCount < 3) {
+          return null;
+        }
+        // 3 consecutive fixes agree — re-lock cleanly to the true new location
+        this._kalmanGps = { lat: rawLat, lng: rawLng, variance: acc * acc, acc, ts: now };
+        this._gpsOutlierCount = 0;
+        return { lat: rawLat, lng: rawLng, acc };
+      }
+      this._gpsOutlierCount = 0;
+
+      // 4. Stationary Dead-Zone (stops the blue circle from wandering in random directions when standing still!)
+      const isStationary = (speed !== null && speed < 0.55) || (distM < Math.max(2.5, Math.min(5.5, acc * 0.35)));
+      if (isStationary && !muchMoreAccurate) {
+        // Tiny 8% gentle drift-free convergence so we stay locked on the true house without jittering
+        const gentleK = 0.08;
+        this._kalmanGps.lat = this._kalmanGps.lat + gentleK * (rawLat - this._kalmanGps.lat);
+        this._kalmanGps.lng = this._kalmanGps.lng + gentleK * (rawLng - this._kalmanGps.lng);
+        this._kalmanGps.acc = Math.min(prevAcc, acc);
+        this._kalmanGps.ts = now;
+        return { lat: this._kalmanGps.lat, lng: this._kalmanGps.lng, acc: this._kalmanGps.acc };
+      }
+
+      // 5. Walking / Moving Kalman Filter (responsive tracking with smooth anti-zigzag damping)
+      const q = dtSec * 1.6 * 1.6;
       const predVar = this._kalmanGps.variance + q;
-      const k = predVar / (predVar + acc * acc);
+      const k = Math.min(0.75, Math.max(0.18, predVar / (predVar + acc * acc)));
       this._kalmanGps.lat = this._kalmanGps.lat + k * (rawLat - this._kalmanGps.lat);
       this._kalmanGps.lng = this._kalmanGps.lng + k * (rawLng - this._kalmanGps.lng);
       this._kalmanGps.variance = (1 - k) * predVar;
+      this._kalmanGps.acc = acc;
       this._kalmanGps.ts = now;
-      return { lat: this._kalmanGps.lat, lng: this._kalmanGps.lng };
+      return { lat: this._kalmanGps.lat, lng: this._kalmanGps.lng, acc };
     };
 
     const handleGpsPosition = (pos, extraMeta = null) => {
@@ -1741,12 +1824,16 @@ class WaterBillingApp {
       const rawLat = Number(coords.latitude ?? coords.lat);
       const rawLng = Number(coords.longitude ?? coords.lng);
       const accuracy = Number(coords.accuracy ?? 15);
-      const heading = coords.heading !== undefined ? coords.heading : null;
+      const speed = coords.speed !== undefined ? coords.speed : (extraMeta && extraMeta.speed !== undefined ? extraMeta.speed : null);
+      // Only trust GPS course heading when walking (>= 0.8 m/s)
+      const heading = (coords.heading !== undefined && coords.heading !== null && (speed === null || speed >= 0.8)) ? coords.heading : null;
       if (isNaN(rawLat) || isNaN(rawLng)) return;
 
-      const smoothed = smoothGps(rawLat, rawLng, accuracy);
+      const smoothed = smoothGps(rawLat, rawLng, accuracy, speed);
+      if (!smoothed) return; // Rejected inaccurate / multipath / cell-tower jump!
       const latitude = smoothed.lat;
       const longitude = smoothed.lng;
+      const displayAcc = smoothed.acc || accuracy;
       const satsUsed = extraMeta && typeof extraMeta.satellitesUsed === 'number' ? extraMeta.satellitesUsed : null;
 
       try {
@@ -1804,7 +1891,8 @@ class WaterBillingApp {
             latitude: fix.lat,
             longitude: fix.lng,
             accuracy: fix.accuracy,
-            heading: fix.heading
+            heading: fix.heading,
+            speed: fix.speed
           }
         }, fix);
       };

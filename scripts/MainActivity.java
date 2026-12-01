@@ -40,6 +40,8 @@ public class MainActivity extends BridgeActivity {
     private volatile int satellitesUsed = 0;
     private volatile int satellitesVisible = 0;
     private volatile long lastHardwareGpsTimeMs = 0L;
+    private volatile float lastHardwareAccuracy = 999f;
+    private volatile Location lastDispatchedLocation = null;
     private volatile String lastFixJson = "";
     private volatile boolean gpsActive = false;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -95,25 +97,59 @@ public class MainActivity extends BridgeActivity {
         if (loc == null) return;
         final String provider = loc.getProvider() != null ? loc.getProvider() : "gps";
         final long now = System.currentTimeMillis();
+        final float acc = loc.hasAccuracy() ? loc.getAccuracy() : 50f;
+        final long locTime = loc.getTime() > 0 ? loc.getTime() : now;
+        final long ageMs = now - locTime;
 
-        // Smart Priority Arbitration:
-        // Hardware GPS_PROVIDER works 100% offline with Data OFF & Wi-Fi OFF.
-        // When hardware GPS has locked within the last 15 seconds, ignore coarser NETWORK_PROVIDER fixes.
-        if (LocationManager.GPS_PROVIDER.equals(provider)) {
-            lastHardwareGpsTimeMs = now;
-        } else if (LocationManager.NETWORK_PROVIDER.equals(provider)) {
-            if ((now - lastHardwareGpsTimeMs) < 15000L && loc.getAccuracy() > 25f) {
+        // 1. Reject stale fixes (>20s old once we already have a lock, or >2min old on initial cold start)
+        if (lastDispatchedLocation != null && ageMs > 20000L) {
+            return;
+        }
+        if (lastDispatchedLocation == null && ageMs > 120000L) {
+            return;
+        }
+
+        // 2. Reject wildly inaccurate cell-tower fixes (>120m once locked, >200m ever)
+        if (acc > 200f || (lastDispatchedLocation != null && acc > 120f)) {
+            return;
+        }
+
+        // 3. Strict Single-Truth Provider Arbitration (eliminates providers fighting & pulling dot in random directions!)
+        final boolean isHardwareGps = LocationManager.GPS_PROVIDER.equals(provider);
+        final boolean hardwareGpsFresh = (now - lastHardwareGpsTimeMs) < 12000L;
+
+        if (isHardwareGps) {
+            // Hardware GNSS is pure satellite (100% offline). Reject sudden multipath spikes (>65m when we already have <25m lock)
+            if (hardwareGpsFresh && lastHardwareAccuracy <= 25f && acc > 65f) {
                 return;
+            }
+            lastHardwareGpsTimeMs = now;
+            lastHardwareAccuracy = acc;
+        } else {
+            // Non-hardware provider (FUSED or NETWORK):
+            // NEVER let NETWORK or FUSED override an active hardware GNSS lock unless FUSED is strictly more accurate!
+            if (hardwareGpsFresh) {
+                if (!LocationManager.FUSED_PROVIDER.equals(provider) || acc >= (lastHardwareAccuracy - 2f)) {
+                    return;
+                }
+            } else if (lastDispatchedLocation != null) {
+                // Before hardware GPS locks, ignore worse network/fused fixes within 8 seconds
+                float prevAcc = lastDispatchedLocation.hasAccuracy() ? lastDispatchedLocation.getAccuracy() : 999f;
+                long prevAge = now - lastDispatchedLocation.getTime();
+                if (prevAge < 8000L && acc > (prevAcc + 15f)) {
+                    return;
+                }
             }
         }
 
+        lastDispatchedLocation = loc;
+
         final double lat = loc.getLatitude();
         final double lng = loc.getLongitude();
-        final float acc = loc.hasAccuracy() ? loc.getAccuracy() : 50f;
-        final float bearing = loc.hasBearing() ? loc.getBearing() : -1f;
         final float speed = loc.hasSpeed() ? loc.getSpeed() : 0f;
+        // Only trust GPS course bearing when actually walking (>= 0.8 m/s); stationary GPS bearing is pure random noise!
+        final float bearing = (loc.hasBearing() && speed >= 0.8f) ? loc.getBearing() : -1f;
         final double alt = loc.hasAltitude() ? loc.getAltitude() : 0d;
-        final long ts = loc.getTime() > 0 ? loc.getTime() : now;
 
         final String json = "{"
             + "\"lat\":" + lat
@@ -125,7 +161,7 @@ public class MainActivity extends BridgeActivity {
             + ",\"satellitesUsed\":" + satellitesUsed
             + ",\"satellitesVisible\":" + satellitesVisible
             + ",\"provider\":\"" + provider + "\""
-            + ",\"timestamp\":" + ts
+            + ",\"timestamp\":" + locTime
             + "}";
         lastFixJson = json;
 
@@ -216,35 +252,24 @@ public class MainActivity extends BridgeActivity {
                     } catch (Exception ignored) {}
                 }
 
-                // 3. NETWORK_PROVIDER (instant fix when Wi-Fi/Data is ON indoors while GPS satellites warm up)
+                // 3. NETWORK_PROVIDER (fallback ONLY while hardware GNSS satellites warm up indoors)
                 try {
                     if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                         locationManager.requestLocationUpdates(
-                            LocationManager.NETWORK_PROVIDER, 2000L, 0f, gpsListener, Looper.getMainLooper()
+                            LocationManager.NETWORK_PROVIDER, 4000L, 5f, gpsListener, Looper.getMainLooper()
                         );
                         anyProviderStarted = true;
                         Location l = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-                        if (l != null && (bestLastKnown == null || l.getTime() > bestLastKnown.getTime())) {
-                            bestLastKnown = l;
+                        if (l != null && l.getAccuracy() <= 80f) {
+                            if (bestLastKnown == null || (l.getTime() > bestLastKnown.getTime() && l.getAccuracy() < bestLastKnown.getAccuracy())) {
+                                bestLastKnown = l;
+                            }
                         }
                     }
                 } catch (Exception ignored) {}
 
-                // 4. PASSIVE_PROVIDER (receives fixes from any other app / system service instantly)
-                try {
-                    if (locationManager.isProviderEnabled(LocationManager.PASSIVE_PROVIDER)) {
-                        locationManager.requestLocationUpdates(
-                            LocationManager.PASSIVE_PROVIDER, 2000L, 0f, gpsListener, Looper.getMainLooper()
-                        );
-                        Location l = locationManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER);
-                        if (l != null && (bestLastKnown == null || l.getTime() > bestLastKnown.getTime())) {
-                            bestLastKnown = l;
-                        }
-                    }
-                } catch (Exception ignored) {}
-
-                // Immediately show best known fix so the blue circle snaps on screen right away
-                if (bestLastKnown != null) {
+                // Immediately show best known recent fix (<2 min old) so the blue circle snaps on screen right away
+                if (bestLastKnown != null && (System.currentTimeMillis() - bestLastKnown.getTime()) < 120000L) {
                     dispatchGpsFixToJs(bestLastKnown);
                 }
 

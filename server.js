@@ -1,4 +1,5 @@
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -436,6 +437,49 @@ const server = http.createServer(async (req, res) => {
   }
 
   let reqPath = req.url.split('?')[0];
+
+  // ─── 0A. Auto-clear stale Service Worker caches on localhost:3000 dev preview ───
+  if (reqPath === '/sw.js' && req.method === 'GET') {
+    const devUnregSw = `
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.map(k => caches.delete(k)));
+    await self.registration.unregister();
+    const clients = await self.clients.matchAll({ type: 'window' });
+    clients.forEach(c => c.navigate(c.url));
+  })());
+});
+`;
+    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(devUnregSw);
+    return;
+  }
+
+  // ─── 0. Local CORS-Free Google Satellite Hybrid Tile Proxy (Zoom 13-20 for MapLibre WebGL) ───
+  const tileMatch = reqPath.match(/^\/api\/tile\/google_hybrid\/(\d+)\/(\d+)\/(\d+)$/);
+  if (tileMatch && req.method === 'GET') {
+    const [, z, x, y] = tileMatch;
+    const mt = (Number(x) + Number(y)) % 4;
+    const targetUrl = `https://mt${mt}.google.com/vt/lyrs=y&x=${x}&y=${y}&z=${z}`;
+    https.get(targetUrl, { headers: { 'User-Agent': 'Mozilla/5.0 Chrome/126.0' } }, (upRes) => {
+      if (upRes.statusCode !== 200) {
+        res.writeHead(upRes.statusCode || 502);
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': upRes.headers['content-type'] || 'image/jpeg',
+        'Cache-Control': 'public, max-age=604800'
+      });
+      upRes.pipe(res);
+    }).on('error', () => {
+      res.writeHead(502);
+      res.end();
+    });
+    return;
+  }
 
   // ─── 1. Server-Enforced Security & Office PC Database Sync API ─────────────
   if (reqPath === '/api/device-install-info' && req.method === 'GET') {

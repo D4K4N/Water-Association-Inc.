@@ -225,14 +225,19 @@
           </div>
         </div>
 
-        <!-- Guided Field Walk: Floating Nearest Unread Meter Pill (Powered by O(1) Spatial Grid) -->
-        <div id="nearest-unread-pill" class="hidden" style="position: absolute; bottom: 68px; left: 12px; right: 72px; max-width: 340px; z-index: 1020; background: rgba(15, 23, 42, 0.94); border: 1.5px solid #0EA5E9; border-radius: 12px; padding: 8px 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+        <!-- Guided Field Walk: Floating Nearest Unread Meter Pill ("Unaha diri kay duol!") -->
+        <div id="nearest-unread-pill" class="hidden" style="position: absolute; bottom: 68px; left: 12px; right: 72px; max-width: 340px; z-index: 1020; background: rgba(15, 23, 42, 0.96); border: 1.5px solid #F59E0B; border-radius: 12px; padding: 8px 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: space-between; gap: 8px;">
           <div style="min-width: 0;">
-            <div style="font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.04em; color: #38BDF8; font-weight: 800;">Nearest Unread Meter</div>
+            <div style="font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.04em; color: #FBBF24; font-weight: 800;">★ UNAHA DIRI KAY DUOL</div>
             <div id="nearest-unread-name" style="font-size: 12px; font-weight: 700; color: #F8FAFC; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">—</div>
           </div>
-          <button type="button" id="btn-nearest-unread-go" class="btn btn-xs btn-primary" style="white-space: nowrap; font-weight: 700; padding: 6px 10px;">Read Now</button>
+          <button type="button" id="btn-nearest-unread-go" class="btn btn-xs btn-primary" style="background: #F59E0B; border-color: #F59E0B; color: #0F172A; white-space: nowrap; font-weight: 800; padding: 6px 10px;">Read Now</button>
         </div>
+
+        <!-- Live Field Reading & Bill Served Progress Pill (Tap to show ONLY remaining Unread pins!) -->
+        <button type="button" id="btn-toggle-unread-only" title="Tap to show ONLY remaining Unread houses & water meters" style="position: absolute; bottom: 16px; left: 130px; z-index: 1015; background: rgba(15, 23, 42, 0.92); border: 1.5px solid rgba(56, 189, 248, 0.55); border-radius: 999px; padding: 6px 11px; color: #F8FAFC; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); cursor: pointer;">
+          <span id="field-progress-text">Read: 0/0 • Unread: 0</span>
+        </button>
 
         <!-- Floating Active Pin-Move Bar (shown after user confirms Yes to move pin) -->
         <div id="pin-move-active-bar" class="hidden" style="position: absolute; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 1150; width: min(94%, 410px); background: rgba(15, 23, 42, 0.96); border: 1.5px solid #F59E0B; border-radius: 12px; padding: 10px 12px; box-shadow: 0 10px 28px rgba(0,0,0,0.45); display: flex; flex-direction: column; gap: 8px;">
@@ -1894,11 +1899,11 @@
 <script src="js/a4Statement.js?v=41"></script>
 <script src="js/reports.js?v=44"></script>
 <script src="js/backup.js?v=44"></script>
-<script src="js/offlineTileEngine.js?v=44"></script>
-<script src="js/mapEngine.js?v=44"></script>
-<script src="js/maplibreEngine.js?v=44"></script>
-<script src="js/otaUpdater.js?v=44"></script>
-<script src="js/app.js?v=44"></script>
+<script src="js/offlineTileEngine.js?v=45"></script>
+<script src="js/mapEngine.js?v=45"></script>
+<script src="js/maplibreEngine.js?v=45"></script>
+<script src="js/otaUpdater.js?v=45"></script>
+<script src="js/app.js?v=45"></script>
 
 </body>
 </html>

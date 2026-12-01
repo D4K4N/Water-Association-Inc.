@@ -779,6 +779,38 @@ class FieldMapEngine {
     this._renderAllPins();
   }
 
+  setUnreadOnly(enabled) {
+    this._unreadOnly = Boolean(enabled);
+    this._renderAllPins();
+  }
+
+  setRecommendedPin(pinId, pinType, distanceMeters = null) {
+    const nextKey = (pinId && pinType) ? `${pinId}_${pinType}` : null;
+    if (this._recommendedPinKey === nextKey && this._recommendedDistM === distanceMeters) return;
+    this._recommendedPinKey = nextKey;
+    this._recommendedDistM = distanceMeters;
+
+    document.querySelectorAll('.map-pin.pin-recommended-next').forEach(el => {
+      el.classList.remove('pin-recommended-next');
+      const b = el.querySelector('.pin-next-badge');
+      if (b) b.remove();
+    });
+
+    if (nextKey) {
+      const target = document.querySelector(`.map-pin[data-pin-id="${pinId}"][data-pin-type="${pinType}"]`);
+      if (target) {
+        target.classList.add('pin-recommended-next');
+        const lbl = target.querySelector('.pin-popup-label');
+        if (lbl && !lbl.querySelector('.pin-next-badge')) {
+          const badge = document.createElement('span');
+          badge.className = 'pin-next-badge';
+          badge.textContent = distanceMeters != null ? `★ UNAHA DIRI (${distanceMeters}m)` : '★ UNAHA DIRI';
+          lbl.appendChild(badge);
+        }
+      }
+    }
+  }
+
   /** Returns pins that pass the current zone + type filters (or isolated pin). */
   getVisiblePins() {
     if (this._isolatedPinId) {
@@ -802,6 +834,11 @@ class FieldMapEngine {
       if (zf) {
         const z = (pin.data && pin.data.zone) || pin.zone || '';
         if (z !== zf) return false;
+      }
+      if (this._unreadOnly) {
+        const d = pin.data || {};
+        const unread = type === 'cluster' ? Boolean(d.hasUnreadMeters) : Boolean(d.isUnread);
+        if (!unread) return false;
       }
       return true;
     });

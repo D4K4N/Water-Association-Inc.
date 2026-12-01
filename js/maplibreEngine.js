@@ -222,6 +222,9 @@
       this._selectedPinKey = null;
       this._filterMode = 'all';
       this._zoneFilter = null;
+      this._unreadOnly = false;
+      this._recommendedPinKey = null;
+      this._recommendedDistM = null;
       this._pinsHidden = false;
       this._isolatedPinId = null;
       this._mappingMode = opts.mode || 'mapping';
@@ -284,27 +287,58 @@
             } catch (_) {}
           }
 
-          // 3. Live CORS-enabled HD Satellite / Streets if online (auto-caches in background!)
-          const liveUrl = layer === 'streets'
-            ? `https://a.tile.openstreetmap.org/${z}/${x}/${y}.png`
-            : `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
-          if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-            const resp = await fetch(liveUrl, { mode: 'cors', credentials: 'omit' });
-            if (resp.ok) {
-              const buf = await resp.arrayBuffer();
-              if (window.offlineTileEngine && typeof window.offlineTileEngine.saveTileBlob === 'function') {
-                const blob = new Blob([buf], { type: layer === 'streets' ? 'image/png' : 'image/jpeg' });
-                setTimeout(() => { window.offlineTileEngine.saveTileBlob(layer, z, x, y, blob).catch(() => {}); }, 20);
+          // 3. Online Native Java Google Satellite Hybrid Fetch (ZERO CORS! Crisp up to Zoom 20, NEVER "Map data not yet available"!)
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          if (isOnline && window.AndroidTileVault && typeof window.AndroidTileVault.fetchAndCacheTile === 'function') {
+            try {
+              const fetchedDataUrl = window.AndroidTileVault.fetchAndCacheTile(layer, z, x, y);
+              if (fetchedDataUrl && fetchedDataUrl.length > 100) {
+                return { data: dataUrlToArrayBuffer(fetchedDataUrl) };
               }
-              return { data: buf };
+            } catch (_) {}
+          }
+
+          // 4. Online PC/Browser Fallback:
+          //    - On localhost:3000, use local Google Satellite proxy (/api/tile/google_hybrid/...)
+          //    - Otherwise use ESRI capped STRICTLY at z <= 17 (NEVER request Z18/Z19 from ESRI -> ZERO "Map data not yet available" tiles!)
+          if (isOnline) {
+            const isLocalServer = typeof location !== 'undefined' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1') && location.port === '3000';
+            if (isLocalServer && layer !== 'streets') {
+              try {
+                const resp = await fetch(`/api/tile/google_hybrid/${z}/${x}/${y}`);
+                if (resp.ok) {
+                  const buf = await resp.arrayBuffer();
+                  if (buf.byteLength > 200) return { data: buf };
+                }
+              } catch (_) {}
+            }
+
+            if (layer === 'streets' || z <= 17) {
+              const liveUrl = layer === 'streets'
+                ? `https://a.tile.openstreetmap.org/${z}/${x}/${y}.png`
+                : `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+              const resp = await fetch(liveUrl, { mode: 'cors', credentials: 'omit' });
+              if (resp.ok) {
+                const buf = await resp.arrayBuffer();
+                if (window.offlineTileEngine && typeof window.offlineTileEngine.saveTileBlob === 'function') {
+                  const blob = new Blob([buf], { type: layer === 'streets' ? 'image/png' : 'image/jpeg' });
+                  setTimeout(() => { window.offlineTileEngine.saveTileBlob(layer, z, x, y, blob).catch(() => {}); }, 20);
+                }
+                return { data: buf };
+              }
             }
           }
 
-          throw new Error('Tile not available offline');
+          throw new Error('Tile not available');
         });
       }
 
-      // Select initial style using single-layer offline-first WebGL dicklum:// protocol (3x faster, zero overlay lag!)
+      // Select initial style using single-layer offline-first WebGL dicklum:// protocol
+      // Native Android APK & localhost proxy have real Google Satellite up to Z20; pure web fallback caps at Z17 so ESRI NEVER returns "Map data not yet available"!
+      const hasGoogleNativeOrProxy = Boolean(
+        (window.AndroidTileVault && typeof window.AndroidTileVault.fetchAndCacheTile === 'function') ||
+        (typeof location !== 'undefined' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1') && location.port === '3000')
+      );
       const protoLayer = this._currentLayerKey === 'streets' ? 'streets' : 'google_hybrid';
       const initialStyle = {
         version: 8,
@@ -313,7 +347,7 @@
             type: 'raster',
             tiles: [`dicklum://${protoLayer}/{z}/{x}/{y}`],
             tileSize: 256,
-            maxzoom: 19
+            maxzoom: protoLayer === 'streets' ? 19 : (hasGoogleNativeOrProxy ? 20 : 17)
           }
         },
         layers: [
@@ -905,6 +939,43 @@
       this._renderAllPins();
     }
 
+    setUnreadOnly(enabled) {
+      this._unreadOnly = Boolean(enabled);
+      this._renderAllPins();
+    }
+
+    setRecommendedPin(pinId, pinType, distanceMeters = null) {
+      const nextKey = (pinId && pinType) ? `${pinId}_${pinType}` : null;
+      if (this._recommendedPinKey === nextKey && this._recommendedDistM === distanceMeters) return;
+      this._recommendedPinKey = nextKey;
+      this._recommendedDistM = distanceMeters;
+
+      // Update live DOM highlight immediately without rebuilding all markers
+      document.querySelectorAll('.map-pin.pin-recommended-next').forEach(el => {
+        el.classList.remove('pin-recommended-next');
+        const b = el.querySelector('.pin-next-badge');
+        if (b) b.remove();
+        const w = el.closest('.maplibregl-marker') || el.closest('.custom-map-pin-wrap');
+        if (w && !el.classList.contains('selected')) w.style.zIndex = '';
+      });
+
+      if (nextKey) {
+        const target = document.querySelector(`.map-pin[data-pin-id="${pinId}"][data-pin-type="${pinType}"]`);
+        if (target) {
+          target.classList.add('pin-recommended-next');
+          const lbl = target.querySelector('.pin-popup-label');
+          if (lbl && !lbl.querySelector('.pin-next-badge')) {
+            const badge = document.createElement('span');
+            badge.className = 'pin-next-badge';
+            badge.textContent = distanceMeters != null ? `★ UNAHA DIRI (${distanceMeters}m)` : '★ UNAHA DIRI';
+            lbl.appendChild(badge);
+          }
+          const w = target.closest('.maplibregl-marker') || target.closest('.custom-map-pin-wrap');
+          if (w) w.style.zIndex = '9800';
+        }
+      }
+    }
+
     getVisiblePins() {
       if (this._isolatedPinId) {
         return (this._pins || []).filter(pin => {
@@ -924,6 +995,11 @@
         if (zf) {
           const z = (pin.data && pin.data.zone) || pin.zone || '';
           if (z !== zf) return false;
+        }
+        if (this._unreadOnly) {
+          const d = pin.data || {};
+          const unread = type === 'cluster' ? Boolean(d.hasUnreadMeters) : Boolean(d.isUnread);
+          if (!unread) return false;
         }
         return true;
       });
@@ -1634,6 +1710,7 @@
 
         if (this._gpsMarker.getElement()) {
           this._gpsMarker.getElement().style.pointerEvents = 'none';
+          this._gpsMarker.getElement().style.zIndex = '11000';
         }
       } else {
         this._gpsMarker.setLngLat([lng, lat]);

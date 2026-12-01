@@ -423,6 +423,14 @@ class OfflineTileEngine {
     const key = this.makeKey(normLayer, z, x, y);
     if (this.memoryCache.has(key)) return true;
 
+    // Strategy 0 (Android APK Native Google Satellite Downloader — ZERO CORS, crisp up to Zoom 20, NEVER "Map data not yet available"!)
+    if (typeof window !== 'undefined' && window.AndroidTileVault && typeof window.AndroidTileVault.fetchAndCacheTile === 'function') {
+      try {
+        const dUrl = window.AndroidTileVault.fetchAndCacheTile(normLayer, Number(z), Number(x), Number(y));
+        if (dUrl && dUrl.length > 100) return true;
+      } catch (_) {}
+    }
+
     // Strategy A: Try CORS fetch (works for ESRI, OSM, and local assets)
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;

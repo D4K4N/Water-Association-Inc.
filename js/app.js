@@ -756,6 +756,50 @@ class WaterBillingApp {
     this.mapEngine.setPins(pins);
     this.renderMapZoneChips();
     this.updateMapTypeSegmentCounts();
+    this.updateFieldProgressPill();
+  }
+
+  updateFieldProgressPill() {
+    const btn = document.getElementById('btn-toggle-unread-only');
+    const txt = document.getElementById('field-progress-text');
+    if (!btn || !txt) return;
+
+    const activeZone = (this.mapEngine && this.mapEngine._zoneFilter) || null;
+    const nowYm = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+    const actCode = (this.activeBillingCode || '').toLowerCase();
+    const actPer = (this.activeBillingPeriod || '').toLowerCase();
+
+    const periodBills = (this.cachedBills || []).filter(b => {
+      const bp = String(b.billingPeriod || '').toLowerCase();
+      const dt = String(b.createdAt || b.billDate || '');
+      return (actCode && bp.includes(actCode)) || (actPer && bp.includes(actPer)) || dt.startsWith(nowYm);
+    });
+    const readIds = new Set(periodBills.map(b => b.consumerId));
+
+    const scopedConsumers = (this.cachedConsumers || []).filter(c => {
+      if (c.status === 'Disconnected' || c.status === 'Cut-Off') return false;
+      if (activeZone && c.zone !== activeZone) return false;
+      return true;
+    });
+    const total = scopedConsumers.length;
+    const readCount = scopedConsumers.filter(c => readIds.has(c.id)).length;
+    const unreadCount = Math.max(0, total - readCount);
+    const pct = total > 0 ? Math.round((readCount / total) * 100) : 0;
+    const unreadOnly = Boolean(this._mapUnreadOnly);
+
+    if (total > 0 && unreadCount === 0) {
+      txt.textContent = `✓ ALL DONE (${readCount}/${total} Read & Billed!)`;
+      btn.style.borderColor = '#16A34A';
+      btn.style.background = 'rgba(22, 163, 74, 0.92)';
+    } else if (unreadOnly) {
+      txt.textContent = `Showing Unread Only: ${unreadCount} left`;
+      btn.style.borderColor = '#F59E0B';
+      btn.style.background = 'rgba(217, 119, 6, 0.92)';
+    } else {
+      txt.textContent = `Read: ${readCount}/${total} (${pct}%) • Unread: ${unreadCount}`;
+      btn.style.borderColor = 'rgba(56, 189, 248, 0.55)';
+      btn.style.background = 'rgba(15, 23, 42, 0.92)';
+    }
   }
 
   syncRoutesToMap() {
@@ -873,16 +917,19 @@ class WaterBillingApp {
     }
   }
 
-  // --- Guided Field Walk: Floating Nearest Unread Meter Card ---
+  // --- Guided Field Walk: Floating Nearest Unread Meter Card + Gold Pin Highlight ("★ UNAHA DIRI") ---
   updateNearestUnreadMeterCard(lat, lng) {
     const pill = document.getElementById('nearest-unread-pill');
     const nameEl = document.getElementById('nearest-unread-name');
     if (!pill || !nameEl || !this.mapEngine || typeof this.mapEngine.findNearestUnreadPin !== 'function') return;
 
-    const found = this.mapEngine.findNearestUnreadPin(lat, lng, 180);
+    const found = this.mapEngine.findNearestUnreadPin(lat, lng, 220);
     if (!found || !found.pin) {
       this._nearestUnreadTarget = null;
       pill.classList.add('hidden');
+      if (typeof this.mapEngine.setRecommendedPin === 'function') {
+        this.mapEngine.setRecommendedPin(null, null, null);
+      }
       return;
     }
 
@@ -890,6 +937,11 @@ class WaterBillingApp {
     const label = found.pin.title || (found.pin.data && (found.pin.data.ownerSummary || found.pin.data.name || found.pin.data.meterNo)) || 'Meter';
     nameEl.textContent = `${label} (${found.distanceMeters}m away)`;
     pill.classList.remove('hidden');
+
+    // Visually highlight the nearest unread pin on the map in pulsing GOLD ("★ UNAHA DIRI (Xm)")!
+    if (typeof this.mapEngine.setRecommendedPin === 'function') {
+      this.mapEngine.setRecommendedPin(found.pin.id, found.pin.type, found.distanceMeters);
+    }
   }
 
   // --- Fast Cluster Batch Reading (Read All Meters in Cluster on One Screen) ---
@@ -1705,12 +1757,12 @@ class WaterBillingApp {
         // Update the GPS marker with real coordinates, accuracy circle, heading beam, and elastic Diclum border
         this.mapEngine.setUserGps(latitude, longitude, accuracy, heading);
 
-        // Only auto-center the camera when we have an acceptable fix (<= 60m)
-        if (accuracy <= 60) {
+        // Auto-center the camera on the first real fix (even indoors up to 150m accuracy so the blue circle is IMMEDIATELY visible!)
+        if (accuracy <= 150) {
           if (!this._gpsPannedOnce) {
             this._gpsPannedOnce = true;
             this._bestGpsAccuracy = accuracy;
-            const targetZoom = accuracy <= 20 ? 19 : 18;
+            const targetZoom = accuracy <= 25 ? 19 : (accuracy <= 60 ? 18 : 17);
             this.mapEngine.panTo(latitude, longitude, targetZoom);
           } else if (accuracy < this._bestGpsAccuracy - 20) {
             this._bestGpsAccuracy = accuracy;
@@ -1741,10 +1793,12 @@ class WaterBillingApp {
       this.updateNearestUnreadMeterCard(latitude, longitude);
     };
 
-    // PRIORITY 1: Native Android Pure-Satellite Hardware GNSS Bridge (100% Offline, 1 Hz, Zero WebView Delay!)
+    // PRIORITY 1: Native Android Hardware GNSS + Fused GPS Bridge (Works 100% Offline with Data OFF & Online!)
+    let receivedNativeFix = false;
     if (typeof window !== 'undefined' && window.AndroidNativeGPS && typeof window.AndroidNativeGPS.startGps === 'function') {
       window.__onNativeGpsFix = (fix) => {
         if (!fix) return;
+        receivedNativeFix = true;
         handleGpsPosition({
           coords: {
             latitude: fix.lat,
@@ -1754,6 +1808,17 @@ class WaterBillingApp {
           }
         }, fix);
       };
+      window.__onNativeGpsStatus = (st) => {
+        if (!st || receivedNativeFix) return;
+        if (st.state === 'gps_disabled') {
+          if (btn) btn.innerHTML = `${window.AppIcons.crosshair()} Location OFF`;
+          if (!silent) this.showToast('Turn ON Location (GPS) in your phone Quick Settings!', 3500);
+        } else if (st.state === 'requesting_permission') {
+          if (btn) btn.innerHTML = `${window.AppIcons.crosshair()} Allow GPS...`;
+        } else if (st.state === 'searching_satellites' && btn) {
+          btn.innerHTML = `${window.AppIcons.crosshair()} GPS (${st.satellitesUsed}/${st.satellitesVisible}s)...`;
+        }
+      };
       try {
         window.AndroidNativeGPS.startGps();
         this._nativeGpsRunning = true;
@@ -1762,6 +1827,20 @@ class WaterBillingApp {
         if (lastRaw) {
           try { window.__onNativeGpsFix(JSON.parse(lastRaw)); } catch (_) {}
         }
+        // Safety net: if native bridge hasn't returned a fix after 2.5s, ALSO start WebView geolocation in parallel!
+        if (this._gpsFallbackTimer) clearTimeout(this._gpsFallbackTimer);
+        this._gpsFallbackTimer = setTimeout(() => {
+          if (!receivedNativeFix && this._nativeGpsRunning && navigator.geolocation) {
+            try {
+              navigator.geolocation.getCurrentPosition(handleGpsPosition, () => {}, {
+                enableHighAccuracy: true, timeout: 15000, maximumAge: 5000
+              });
+              this._webFallbackWatchId = navigator.geolocation.watchPosition(handleGpsPosition, () => {}, {
+                enableHighAccuracy: true, timeout: 25000, maximumAge: 3000
+              });
+            } catch (_) {}
+          }
+        }, 2500);
         return;
       } catch (nativeGpsErr) {
         console.warn('AndroidNativeGPS fallback to browser geolocation:', nativeGpsErr);
@@ -1813,10 +1892,19 @@ class WaterBillingApp {
   }
 
   stopRealtimeGps() {
+    if (this._gpsFallbackTimer) {
+      clearTimeout(this._gpsFallbackTimer);
+      this._gpsFallbackTimer = null;
+    }
+    if (this._webFallbackWatchId != null && navigator.geolocation) {
+      try { navigator.geolocation.clearWatch(this._webFallbackWatchId); } catch (_) {}
+      this._webFallbackWatchId = null;
+    }
     if (this._nativeGpsRunning && typeof window !== 'undefined' && window.AndroidNativeGPS && typeof window.AndroidNativeGPS.stopGps === 'function') {
       try { window.AndroidNativeGPS.stopGps(); } catch (_) {}
       this._nativeGpsRunning = false;
       window.__onNativeGpsFix = null;
+      window.__onNativeGpsStatus = null;
     }
     if (this.gpsWatchId !== null && this.gpsWatchId !== 'native-gnss') {
       navigator.geolocation.clearWatch(this.gpsWatchId);
@@ -6568,6 +6656,24 @@ class WaterBillingApp {
     if (fabMoreTools && extraDrawer) {
       fabMoreTools.addEventListener('click', () => {
         extraDrawer.classList.toggle('collapsed');
+      });
+    }
+
+    // Live Field Reading & Bill Served Progress Pill (1-tap Unread-Only map filter!)
+    const btnUnreadOnly = document.getElementById('btn-toggle-unread-only');
+    if (btnUnreadOnly) {
+      btnUnreadOnly.addEventListener('click', () => {
+        this._mapUnreadOnly = !this._mapUnreadOnly;
+        if (this.mapEngine && typeof this.mapEngine.setUnreadOnly === 'function') {
+          this.mapEngine.setUnreadOnly(this._mapUnreadOnly);
+        }
+        this.updateFieldProgressPill();
+        this.showToast(
+          this._mapUnreadOnly
+            ? 'Showing ONLY Unread houses & water meters remaining!'
+            : 'Showing ALL pins (Green ✓ = Read & Billed, Blue/Teal = Unread).',
+          2400
+        );
       });
     }
 

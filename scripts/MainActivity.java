@@ -26,7 +26,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends BridgeActivity {
@@ -36,6 +39,7 @@ public class MainActivity extends BridgeActivity {
     private GnssStatus.Callback gnssCallback;
     private volatile int satellitesUsed = 0;
     private volatile int satellitesVisible = 0;
+    private volatile long lastHardwareGpsTimeMs = 0L;
     private volatile String lastFixJson = "";
     private volatile boolean gpsActive = false;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -44,6 +48,12 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         attachNativeBridges();
+        // Pre-warm pure hardware GNSS satellites immediately on app open (if permission already granted)
+        // so tapping "Live GPS" offline (Data OFF & Wi-Fi OFF) locks almost instantaneously!
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED) {
+            startNativeGpsInternal();
+        }
     }
 
     private void attachNativeBridges() {
@@ -61,16 +71,49 @@ public class MainActivity extends BridgeActivity {
         super.onDestroy();
     }
 
+    private void dispatchGpsStatusToJs(String state, String detail) {
+        final String safeDetail = (detail != null ? detail : "").replace("\"", "'");
+        final String json = "{"
+            + "\"state\":\"" + state + "\""
+            + ",\"detail\":\"" + safeDetail + "\""
+            + ",\"satellitesUsed\":" + satellitesUsed
+            + ",\"satellitesVisible\":" + satellitesVisible
+            + "}";
+        mainHandler.post(() -> {
+            try {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    getBridge().getWebView().evaluateJavascript(
+                        "window.__onNativeGpsStatus && window.__onNativeGpsStatus(" + json + ");",
+                        null
+                    );
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
     private void dispatchGpsFixToJs(Location loc) {
         if (loc == null) return;
+        final String provider = loc.getProvider() != null ? loc.getProvider() : "gps";
+        final long now = System.currentTimeMillis();
+
+        // Smart Priority Arbitration:
+        // Hardware GPS_PROVIDER works 100% offline with Data OFF & Wi-Fi OFF.
+        // When hardware GPS has locked within the last 15 seconds, ignore coarser NETWORK_PROVIDER fixes.
+        if (LocationManager.GPS_PROVIDER.equals(provider)) {
+            lastHardwareGpsTimeMs = now;
+        } else if (LocationManager.NETWORK_PROVIDER.equals(provider)) {
+            if ((now - lastHardwareGpsTimeMs) < 15000L && loc.getAccuracy() > 25f) {
+                return;
+            }
+        }
+
         final double lat = loc.getLatitude();
         final double lng = loc.getLongitude();
-        final float acc = loc.hasAccuracy() ? loc.getAccuracy() : 99f;
+        final float acc = loc.hasAccuracy() ? loc.getAccuracy() : 50f;
         final float bearing = loc.hasBearing() ? loc.getBearing() : -1f;
         final float speed = loc.hasSpeed() ? loc.getSpeed() : 0f;
         final double alt = loc.hasAltitude() ? loc.getAltitude() : 0d;
-        final long ts = loc.getTime() > 0 ? loc.getTime() : System.currentTimeMillis();
-        final String provider = loc.getProvider() != null ? loc.getProvider() : "gps";
+        final long ts = loc.getTime() > 0 ? loc.getTime() : now;
 
         final String json = "{"
             + "\"lat\":" + lat
@@ -101,8 +144,13 @@ public class MainActivity extends BridgeActivity {
     private void startNativeGpsInternal() {
         mainHandler.post(() -> {
             try {
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-                        != PackageManager.PERMISSION_GRANTED) {
+                boolean hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED;
+                boolean hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED;
+
+                if (!hasFine && !hasCoarse) {
+                    dispatchGpsStatusToJs("requesting_permission", "Allow Precise Location permission");
                     ActivityCompat.requestPermissions(
                         this,
                         new String[] {
@@ -117,7 +165,10 @@ public class MainActivity extends BridgeActivity {
                 if (locationManager == null) {
                     locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
                 }
-                if (locationManager == null) return;
+                if (locationManager == null) {
+                    dispatchGpsStatusToJs("unavailable", "LocationManager unavailable");
+                    return;
+                }
 
                 if (gpsListener == null) {
                     gpsListener = new LocationListener() {
@@ -131,23 +182,93 @@ public class MainActivity extends BridgeActivity {
                     };
                 }
 
-                // Pure hardware GNSS (GPS + GLONASS + Galileo + BeiDou) — 100% offline, 1 Hz, 0m threshold
-                if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    locationManager.requestLocationUpdates(
-                        LocationManager.GPS_PROVIDER,
-                        1000L,
-                        0f,
-                        gpsListener,
-                        Looper.getMainLooper()
-                    );
-                    Location lastGps = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-                    if (lastGps != null) {
-                        dispatchGpsFixToJs(lastGps);
-                    }
+                // Clear any old listeners before re-registering cleanly
+                try { locationManager.removeUpdates(gpsListener); } catch (Exception ignored) {}
+
+                boolean anyProviderStarted = false;
+                Location bestLastKnown = null;
+
+                // 1. Pure Hardware GNSS (GPS + GLONASS + Galileo + BeiDou) — 100% OFFLINE (Data OFF & Wi-Fi OFF!)
+                if (hasFine && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    try {
+                        locationManager.requestLocationUpdates(
+                            LocationManager.GPS_PROVIDER, 1000L, 0f, gpsListener, Looper.getMainLooper()
+                        );
+                        anyProviderStarted = true;
+                        Location l = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+                        if (l != null) bestLastKnown = l;
+                    } catch (Exception ignored) {}
                 }
 
-                // Track satellite lock count (API 24+)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && gnssCallback == null) {
+                // 2. Android 12-15 Native FUSED_PROVIDER (instant lock indoors/outdoors + seamlessly blends GNSS)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try {
+                        if (locationManager.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
+                            locationManager.requestLocationUpdates(
+                                LocationManager.FUSED_PROVIDER, 1000L, 0f, gpsListener, Looper.getMainLooper()
+                            );
+                            anyProviderStarted = true;
+                            Location l = locationManager.getLastKnownLocation(LocationManager.FUSED_PROVIDER);
+                            if (l != null && (bestLastKnown == null || l.getTime() > bestLastKnown.getTime())) {
+                                bestLastKnown = l;
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+
+                // 3. NETWORK_PROVIDER (instant fix when Wi-Fi/Data is ON indoors while GPS satellites warm up)
+                try {
+                    if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                        locationManager.requestLocationUpdates(
+                            LocationManager.NETWORK_PROVIDER, 2000L, 0f, gpsListener, Looper.getMainLooper()
+                        );
+                        anyProviderStarted = true;
+                        Location l = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+                        if (l != null && (bestLastKnown == null || l.getTime() > bestLastKnown.getTime())) {
+                            bestLastKnown = l;
+                        }
+                    }
+                } catch (Exception ignored) {}
+
+                // 4. PASSIVE_PROVIDER (receives fixes from any other app / system service instantly)
+                try {
+                    if (locationManager.isProviderEnabled(LocationManager.PASSIVE_PROVIDER)) {
+                        locationManager.requestLocationUpdates(
+                            LocationManager.PASSIVE_PROVIDER, 2000L, 0f, gpsListener, Looper.getMainLooper()
+                        );
+                        Location l = locationManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER);
+                        if (l != null && (bestLastKnown == null || l.getTime() > bestLastKnown.getTime())) {
+                            bestLastKnown = l;
+                        }
+                    }
+                } catch (Exception ignored) {}
+
+                // Immediately show best known fix so the blue circle snaps on screen right away
+                if (bestLastKnown != null) {
+                    dispatchGpsFixToJs(bestLastKnown);
+                }
+
+                // Actively kick-start immediate current fix on Android 11+ (API 30+)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    String kickProvider = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && locationManager.isProviderEnabled(LocationManager.FUSED_PROVIDER))
+                        ? LocationManager.FUSED_PROVIDER
+                        : (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                            ? LocationManager.GPS_PROVIDER
+                            : LocationManager.NETWORK_PROVIDER);
+                    try {
+                        locationManager.getCurrentLocation(
+                            kickProvider,
+                            null,
+                            getMainExecutor(),
+                            loc -> {
+                                if (loc != null) dispatchGpsFixToJs(loc);
+                            }
+                        );
+                    } catch (Exception ignored) {}
+                }
+
+                // Track live hardware satellite count (API 24+) and report search status to JS
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && hasFine && gnssCallback == null) {
                     gnssCallback = new GnssStatus.Callback() {
                         @Override
                         public void onSatelliteStatusChanged(GnssStatus status) {
@@ -158,6 +279,9 @@ public class MainActivity extends BridgeActivity {
                             }
                             satellitesVisible = total;
                             satellitesUsed = used;
+                            if (lastFixJson == null || lastFixJson.isEmpty()) {
+                                dispatchGpsStatusToJs("searching_satellites", "Locking satellites (" + used + "/" + total + ")");
+                            }
                         }
                     };
                     try {
@@ -165,8 +289,15 @@ public class MainActivity extends BridgeActivity {
                     } catch (Exception ignored) {}
                 }
 
-                gpsActive = true;
-            } catch (Exception ignored) {}
+                gpsActive = anyProviderStarted;
+                if (!anyProviderStarted) {
+                    dispatchGpsStatusToJs("gps_disabled", "Turn ON Location in phone Quick Settings");
+                } else {
+                    dispatchGpsStatusToJs("started", "Hardware GNSS + Fused GPS active");
+                }
+            } catch (Exception e) {
+                dispatchGpsStatusToJs("error", e.getMessage());
+            }
         });
     }
 
@@ -330,6 +461,71 @@ public class MainActivity extends BridgeActivity {
                 }
                 String mime = "streets".equals(layer) ? "image/png" : "image/jpeg";
                 return "data:" + mime + ";base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        /**
+         * Native Java Tile Downloader (ZERO CORS restrictions!)
+         * Fetches real ultra-crisp Google Satellite Hybrid (mt0-mt3.google.com/vt/lyrs=y up to Zoom 20)
+         * directly into permanent AndroidTileVault storage and returns the base64 data URL to WebGL MapLibre!
+         */
+        @JavascriptInterface
+        public String fetchAndCacheTile(String layer, int z, int x, int y) {
+            try {
+                // 1. Return immediately if already stored in permanent phone vault
+                String existing = getTileDataUrl(layer, z, x, y);
+                if (existing != null && existing.length() > 100) return existing;
+
+                String safeLayer = (layer == null ? "google_hybrid" : layer);
+                String urlStr;
+                if ("streets".equals(safeLayer)) {
+                    String[] subs = new String[] { "a", "b", "c" };
+                    String sub = subs[Math.abs(x + y) % 3];
+                    urlStr = "https://" + sub + ".tile.openstreetmap.org/" + z + "/" + x + "/" + y + ".png";
+                } else {
+                    int mt = Math.abs(x + y) % 4;
+                    urlStr = "https://mt" + mt + ".google.com/vt/lyrs=y&x=" + x + "&y=" + y + "&z=" + z;
+                }
+
+                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(7000);
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36");
+                int code = conn.getResponseCode();
+                if (code != 200) {
+                    conn.disconnect();
+                    return "";
+                }
+
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                try (InputStream is = conn.getInputStream()) {
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        baos.write(buf, 0, n);
+                    }
+                } finally {
+                    conn.disconnect();
+                }
+
+                byte[] bytes = baos.toByteArray();
+                if (bytes.length < 150) return "";
+
+                // Save permanently to phone internal storage
+                File f = getTileFile(safeLayer, z, x, y);
+                File parent = f.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                File tmp = new File(parent, f.getName() + ".tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                tmp.renameTo(f);
+
+                String mime = "streets".equals(safeLayer) ? "image/png" : "image/jpeg";
+                return "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
             } catch (Exception e) {
                 return "";
             }

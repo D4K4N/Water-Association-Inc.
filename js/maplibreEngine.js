@@ -1057,9 +1057,17 @@
             if (isNaN(lat) || isNaN(lng)) continue;
             const d = pin.data || {};
             let color = pin.type === 'household' ? '#0D9488' : (pin.type === 'cluster' ? '#7C3AED' : '#0284C7');
-            if (d.isCutOff) color = '#DC2626';
-            else if (d.hasMeterIssue) color = '#F59E0B';
-            else if (d.isReadThisPeriod) color = '#16A34A';
+            if (d.fieldMode === 'serving') {
+              const ds = d.deliveryState || 'pending';
+              if (d.isCutOff || ds === 'cutoff') color = '#DC2626';
+              else if (ds === 'no_bill') color = '#EA580C';
+              else if (ds === 'partial') color = '#D97706';
+              else if (ds === 'done') color = '#16A34A';
+            } else {
+              if (d.isCutOff) color = '#DC2626';
+              else if (d.hasMeterIssue) color = '#F59E0B';
+              else if (d.isReadThisPeriod) color = '#16A34A';
+            }
             features.push({
               type: 'Feature',
               geometry: { type: 'Point', coordinates: [lng, lat] },
@@ -1518,21 +1526,47 @@
       const isCutOff = Boolean(d.isCutOff || d.status === 'Disconnected' || d.status === 'Cut-Off');
       const hasIssue = Boolean(d.hasMeterIssue);
       const isRead = Boolean(d.isReadThisPeriod);
+      const isServingMode = d.fieldMode === 'serving';
+      const delivState = d.deliveryState || 'pending';
+      const delivBadge = d.deliveryBadge || '';
       let cutOffBadge = '';
       let cutOffClass = '';
       let effectiveAccent = accent;
-      if (isCutOff) {
-        cutOffBadge = `<span class="pin-cutoff-badge">CUT-OFF</span>`;
-        cutOffClass = ' pin-cutoff';
-        effectiveAccent = '#DC2626';
-      } else if (hasIssue) {
-        cutOffBadge = `<span class="pin-issue-badge">ISSUE</span>`;
-        cutOffClass = ' pin-has-issue';
-        effectiveAccent = '#D97706';
-      } else if (isRead) {
-        cutOffBadge = `<span class="pin-read-badge">✓</span>`;
-        cutOffClass = ' pin-read-done';
-        effectiveAccent = '#16A34A';
+
+      if (isServingMode) {
+        if (isCutOff || delivState === 'cutoff') {
+          cutOffBadge = `<span class="pin-cutoff-badge">CUT-OFF</span>`;
+          cutOffClass = ' pin-cutoff';
+          effectiveAccent = '#DC2626';
+        } else if (delivState === 'no_bill') {
+          cutOffBadge = `<span class="pin-issue-badge" style="background:#EA580C;">${delivBadge || 'NO BILL'}</span>`;
+          cutOffClass = ' pin-has-issue';
+          effectiveAccent = '#EA580C';
+        } else if (delivState === 'partial') {
+          cutOffBadge = `<span class="pin-issue-badge">${delivBadge || 'PARTIAL'}</span>`;
+          cutOffClass = ' pin-has-issue';
+          effectiveAccent = '#D97706';
+        } else if (delivState === 'done') {
+          cutOffBadge = `<span class="pin-read-badge">${delivBadge || '✓'}</span>`;
+          cutOffClass = ' pin-read-done';
+          effectiveAccent = '#16A34A';
+        } else if (delivBadge) {
+          cutOffBadge = `<span class="pin-wm-tag">${delivBadge}</span>`;
+        }
+      } else {
+        if (isCutOff) {
+          cutOffBadge = `<span class="pin-cutoff-badge">CUT-OFF</span>`;
+          cutOffClass = ' pin-cutoff';
+          effectiveAccent = '#DC2626';
+        } else if (hasIssue) {
+          cutOffBadge = `<span class="pin-issue-badge">ISSUE</span>`;
+          cutOffClass = ' pin-has-issue';
+          effectiveAccent = '#D97706';
+        } else if (isRead) {
+          cutOffBadge = `<span class="pin-read-badge">✓</span>`;
+          cutOffClass = ' pin-read-done';
+          effectiveAccent = '#16A34A';
+        }
       }
 
       const wmSuffix = type === 'meter'

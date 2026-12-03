@@ -106,16 +106,22 @@
               <div class="zone-chip-scroll" id="map-zone-chips">
                 <!-- Populated dynamically: All Zones, Zone 1, Zone 2 ... -->
               </div>
-              <div class="type-segment" id="map-type-segment" role="tablist" aria-label="Pin type filter">
-                <button type="button" class="type-seg-btn active" data-type="all">All</button>
-                <button type="button" class="type-seg-btn" data-type="household">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
-                  Houses <span class="seg-count" id="seg-count-household">0</span>
-                </button>
-                <button type="button" class="type-seg-btn" data-type="meter">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.7c3.6 4.2 6 7.5 6 10.8a6 6 0 0 1-12 0c0-3.3 2.4-6.6 6-10.8z"/></svg>
-                  Meters <span class="seg-count" id="seg-count-meter">0</span>
-                </button>
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <div class="type-segment" id="map-type-segment" role="tablist" aria-label="Pin type filter">
+                  <button type="button" class="type-seg-btn active" data-type="all">All</button>
+                  <button type="button" class="type-seg-btn" data-type="household">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+                    Houses <span class="seg-count" id="seg-count-household">0</span>
+                  </button>
+                  <button type="button" class="type-seg-btn" data-type="meter">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.7c3.6 4.2 6 7.5 6 10.8a6 6 0 0 1-12 0c0-3.3 2.4-6.6 6-10.8z"/></svg>
+                    Meters <span class="seg-count" id="seg-count-meter">0</span>
+                  </button>
+                </div>
+                <div class="field-mode-segment" id="map-field-mode-segment" role="tablist" aria-label="Field work mode">
+                  <button type="button" class="field-mode-btn active" data-field-mode="reading" title="SC Meter Reading Mode">Reading</button>
+                  <button type="button" class="field-mode-btn" data-field-mode="serving" title="Serve Bill Delivery Mode">Serve Bill</button>
+                </div>
               </div>
             </div>
 
@@ -234,10 +240,16 @@
           <button type="button" id="btn-nearest-unread-go" class="btn btn-xs btn-primary" style="background: #F59E0B; border-color: #F59E0B; color: #0F172A; white-space: nowrap; font-weight: 800; padding: 6px 10px;">Read Now</button>
         </div>
 
-        <!-- Live Field Reading & Bill Served Progress Pill (Tap to show ONLY remaining Unread pins!) -->
-        <button type="button" id="btn-toggle-unread-only" title="Tap to show ONLY remaining Unread houses & water meters" style="position: absolute; bottom: 16px; left: 130px; z-index: 1015; background: rgba(15, 23, 42, 0.92); border: 1.5px solid rgba(56, 189, 248, 0.55); border-radius: 999px; padding: 6px 11px; color: #F8FAFC; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); cursor: pointer;">
-          <span id="field-progress-text">Read: 0/0 • Unread: 0</span>
-        </button>
+        <!-- Live Field Reading & Bill Served Progress Pill + Checklist Trigger -->
+        <div style="position: absolute; bottom: 16px; left: 130px; right: 68px; z-index: 1015; display: flex; align-items: center; gap: 6px; pointer-events: none;">
+          <button type="button" id="btn-toggle-unread-only" title="Tap to show ONLY remaining Unread / Unserved pins" style="pointer-events: auto; background: rgba(15, 23, 42, 0.92); border: 1.5px solid rgba(56, 189, 248, 0.55); border-radius: 999px; padding: 6px 11px; color: #F8FAFC; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+            <span id="field-progress-text">Read: 0/0 • Kulang: 0</span>
+          </button>
+          <button type="button" id="btn-open-field-checklist" title="Open Kinsa pay Kulang? Checklist (Pending & Walay Bill)" style="pointer-events: auto; background: rgba(15, 23, 42, 0.92); border: 1.5px solid rgba(148, 163, 184, 0.5); border-radius: 999px; padding: 6px 10px; color: #E2E8F0; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); cursor: pointer; white-space: nowrap;">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            List
+          </button>
+        </div>
 
         <!-- Floating Active Pin-Move Bar (shown after user confirms Yes to move pin) -->
         <div id="pin-move-active-bar" class="hidden" style="position: absolute; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 1150; width: min(94%, 410px); background: rgba(15, 23, 42, 0.96); border: 1.5px solid #F59E0B; border-radius: 12px; padding: 10px 12px; box-shadow: 0 10px 28px rgba(0,0,0,0.45); display: flex; flex-direction: column; gap: 8px;">
@@ -275,6 +287,35 @@
             <div class="modal-footer" style="display: flex; gap: 8px;">
               <button type="button" class="modal-close btn btn-outline">Close</button>
               <button type="button" id="btn-save-cluster-batch" class="btn btn-primary" style="flex: 1; font-weight: 700;">Save All Readings</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Zero-Forgotten Field Checklist Modal ("Kinsa pay Kulang?") -->
+        <div id="modal-field-checklist" class="app-modal">
+          <div class="modal-backdrop"></div>
+          <div class="modal-card" style="max-width: 520px; width: 96%; max-height: 88dvh; display: flex; flex-direction: column;">
+            <div class="modal-header">
+              <div>
+                <div id="checklist-modal-subtitle" style="font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--primary-light); font-weight: 700;">Field Completion Checklist</div>
+                <h3 id="checklist-modal-title" style="margin: 2px 0 0 0; font-size: 15px;">Kinsa pay Kulang?</h3>
+              </div>
+              <button type="button" class="modal-close">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+              </button>
+            </div>
+            <div style="padding: 10px 12px 0 12px; display: flex; flex-direction: column; gap: 8px;">
+              <div id="checklist-tabs-row" style="display: flex; gap: 6px;">
+                <button type="button" class="checklist-tab-btn active" data-tab="pending">Kulang Pa (<span id="chk-cnt-pending">0</span>)</button>
+                <button type="button" class="checklist-tab-btn" data-tab="no_bill">Walay Bill (<span id="chk-cnt-nobill">0</span>)</button>
+                <button type="button" class="checklist-tab-btn" data-tab="done">Human Na (<span id="chk-cnt-done">0</span>)</button>
+              </div>
+              <input type="text" id="checklist-search-input" class="form-control" placeholder="Filter consumer name or account..." style="font-size: 12.5px; padding: 7px 10px;">
+            </div>
+            <div id="checklist-rows-container" class="modal-body" style="overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;"></div>
+            <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center;">
+              <span id="checklist-footer-summary" style="font-size: 11px; color: var(--text-muted);">—</span>
+              <button type="button" class="modal-close btn btn-sm btn-outline">Close</button>
             </div>
           </div>
         </div>
@@ -324,6 +365,8 @@
             <div><span class="text-muted">Prev Rdg:</span> <span id="sheet-prev-reading" class="bold text-primary">—</span></div>
           </div>
           <div id="sheet-service-history-strip" style="display: none; font-size: 11px; line-height: 1.45; padding: 7px 9px; margin-bottom: 8px; border-radius: 8px; background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border); color: var(--text-secondary);"></div>
+          <!-- Bill Serving Verification & Multi-Name Drop-Off House Panel -->
+          <div id="sheet-bill-serving-panel" class="bill-serving-panel"></div>
           <div class="sheet-actions" style="display: flex; gap: 6px; flex-wrap: wrap;">
             <button id="sheet-btn-read" class="btn btn-primary" style="flex: 1.2;">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#FFF" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -1901,9 +1944,9 @@
 <script src="js/backup.js?v=44"></script>
 <script src="js/offlineTileEngine.js?v=45"></script>
 <script src="js/mapEngine.js?v=45"></script>
-<script src="js/maplibreEngine.js?v=46"></script>
-<script src="js/otaUpdater.js?v=46"></script>
-<script src="js/app.js?v=46"></script>
+<script src="js/maplibreEngine.js?v=47"></script>
+<script src="js/otaUpdater.js?v=47"></script>
+<script src="js/app.js?v=47"></script>
 
 </body>
 </html>

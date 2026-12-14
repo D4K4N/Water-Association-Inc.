@@ -11,9 +11,9 @@
 
 class DicklumOtaUpdater {
   constructor() {
-    this.localVersion = '4.8.0-AI';
-    this.localBuild = Number(localStorage.getItem('dicklum_ai_ota_build_num')) || 48;
-    this.cacheName = 'dicklum-water-ai-v48';
+    this.localVersion = '5.0.0-AI';
+    this.localBuild = Number(localStorage.getItem('dicklum_ai_ota_build_num')) || 50;
+    this.cacheName = 'dicklum-water-ai-v50';
     this.otaOverrideCache = 'dicklum-ota-override-v1';
     this.githubRepo = 'D4K4N/Water-Association-Inc.';
     this.githubBranch = 'ai-scanner';
@@ -43,10 +43,13 @@ class DicklumOtaUpdater {
       { local: './js/maplibreEngine.js', remote: 'js/maplibreEngine.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/route1DapitonData.js', remote: 'js/route1DapitonData.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/scanner/meterProfiles.js', remote: 'js/scanner/meterProfiles.js', type: 'application/javascript; charset=utf-8' },
+      { local: './js/scanner/imageQualityService.js', remote: 'js/scanner/imageQualityService.js', type: 'application/javascript; charset=utf-8' },
+      { local: './js/scanner/imageProcessingService.js', remote: 'js/scanner/imageProcessingService.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/scanner/cameraController.js', remote: 'js/scanner/cameraController.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/scanner/meterDetector.js', remote: 'js/scanner/meterDetector.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/scanner/digitRecognizer.js', remote: 'js/scanner/digitRecognizer.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/scanner/readingValidator.js', remote: 'js/scanner/readingValidator.js', type: 'application/javascript; charset=utf-8' },
+      { local: './js/scanner/inspectionService.js', remote: 'js/scanner/inspectionService.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/scanner/inferenceWorker.js', remote: 'js/scanner/inferenceWorker.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/aiMeterScanner.js', remote: 'js/aiMeterScanner.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/otaUpdater.js', remote: 'js/otaUpdater.js', type: 'application/javascript; charset=utf-8' },

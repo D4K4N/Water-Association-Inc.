@@ -772,6 +772,35 @@
             </div>
           </div>
         </div>
+
+        <!-- ACCORDION 5: AI Meter Inspection & Replacement Queue -->
+        <div class="blueprint-disclosure" id="records-accordion-inspections">
+          <div class="disclosure-header" onclick="this.parentElement.classList.toggle('open')">
+            <div class="disclosure-title-wrap">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              <span>5 · Meter Inspection &amp; Replacement Queue</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span id="inspections-count-badge" class="badge badge-warning">0 OPEN</span>
+              <div class="disclosure-chevron">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
+              </div>
+            </div>
+          </div>
+          <div class="disclosure-body">
+            <div style="display: flex; gap: 5px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 6px;" id="inspections-filter-row">
+              <span class="map-filter-chip insp-filter-chip active" data-insp-filter="OPEN">Open Queue</span>
+              <span class="map-filter-chip insp-filter-chip" data-insp-filter="CLEANING_REQUIRED">Cleaning</span>
+              <span class="map-filter-chip insp-filter-chip" data-insp-filter="PENDING_INSPECTION">Inspection</span>
+              <span class="map-filter-chip insp-filter-chip" data-insp-filter="REPLACEMENT_RECOMMENDED">Replace Rec.</span>
+              <span class="map-filter-chip insp-filter-chip" data-insp-filter="REPLACED">Replaced</span>
+              <span class="map-filter-chip insp-filter-chip" data-insp-filter="ALL">All</span>
+            </div>
+            <div id="inspections-list-container" style="display: flex; flex-direction: column; gap: 8px; max-height: 440px; overflow-y: auto;">
+              <div style="font-size: 11.5px; color: var(--text-muted); padding: 10px 0;">No inspection records yet.</div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -1793,34 +1822,50 @@
     </div>
 
     <div class="modal-body" style="padding: 12px 14px; max-height: 84vh; overflow-y: auto;">
-      <!-- Large, Unobstructed Full-Circle Water Meter Camera Viewfinder (No alignment boxes!) -->
-      <div class="ai-viewfinder-wrap">
+      <!-- Guided Rectangular Number-Register Viewfinder (Fixed ROI Only) -->
+      <div class="ai-viewfinder-wrap" id="ai-viewfinder-wrap">
         <video id="ai-scanner-video" autoplay playsinline muted></video>
         <canvas id="ai-scanner-sim-canvas" style="display: none;"></canvas>
         <canvas id="ai-detection-overlay-canvas" class="ai-detection-overlay-canvas"></canvas>
 
         <div class="ai-hud-overlay">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span id="ai-scanner-prev-badge" style="background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.35); color: #E2E8F0; font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; font-family: var(--font-mono);">Prev: 00000 m³</span>
-            <span id="ai-confidence-badge" class="badge badge-success">AI AUTO-SCANNING</span>
+            <span id="ai-scanner-prev-badge" style="background: rgba(15, 23, 42, 0.88); border: 1px solid rgba(148, 163, 184, 0.35); color: #E2E8F0; font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; font-family: var(--font-mono);">Prev: 00000 m³</span>
+            <span id="ai-confidence-badge" class="badge badge-warning">ALIGNING</span>
           </div>
 
-          <div style="text-align: center; font-size: 10.5px; font-weight: 600; color: #E2E8F0; background: rgba(15, 23, 42, 0.72); padding: 4px 10px; border-radius: 999px; align-self: center; border: 1px solid rgba(56, 189, 248, 0.3);">
-            Point camera at whole water meter • AI auto-reads numbers &amp; calculates bill
+          <!-- Fixed Rectangular Register Guide Frame -->
+          <div id="ai-register-guide-box" class="ai-register-guide-box">
+            <span class="ai-corner-bracket tl"></span>
+            <span class="ai-corner-bracket tr"></span>
+            <span class="ai-corner-bracket bl"></span>
+            <span class="ai-corner-bracket br"></span>
+            <span class="ai-register-guide-label">NUMBER WINDOW HERE</span>
+          </div>
+
+          <div style="text-align: center; font-size: 10.5px; font-weight: 600; color: #E2E8F0; background: rgba(15, 23, 42, 0.78); padding: 4px 10px; border-radius: 999px; align-self: center; border: 1px solid rgba(56, 189, 248, 0.35);">
+            Position ONLY the rectangular number display inside the guide
           </div>
         </div>
       </div>
 
-      <!-- Real-Time AI Status Banner -->
-      <div id="ai-glass-diagnostic-banner" style="font-size: 11.5px; font-weight: 700; padding: 7px 10px; border-radius: var(--radius-xs); border: 1px solid rgba(52, 211, 153, 0.45); background: rgba(16, 185, 129, 0.18); color: #6EE7B7; margin-bottom: 8px; text-align: center;">
-        🔍 Point camera at water meter — AI auto-detects &amp; calculates bill
+      <!-- Real-Time AI Quality & Validation Status Banner -->
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px;">
+        <span id="ai-quality-classification-badge" class="badge badge-info" style="font-size: 10px;">QUALITY: CHECKING</span>
+        <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: #CBD5E1; font-weight: 700; cursor: pointer;">
+          <input type="checkbox" id="chk-ai-auto-capture" checked style="margin: 0;">
+          Auto-Capture Crisp Frame
+        </label>
+      </div>
+      <div id="ai-glass-diagnostic-banner" style="font-size: 11.5px; font-weight: 700; padding: 7px 10px; border-radius: var(--radius-xs); border: 1px solid rgba(251, 191, 36, 0.45); background: rgba(245, 158, 11, 0.18); color: #FDE68A; margin-bottom: 8px; text-align: center;">
+        Align the water meter number window inside the rectangle
       </div>
 
-      <!-- Hands-Free AI Status Bar + Flash & Photo Upload -->
-      <div style="display: grid; grid-template-columns: 1.5fr 0.85fr 0.85fr; gap: 6px; margin-bottom: 10px; align-items: stretch;">
-        <div id="ai-auto-hover-status-pill" style="display: flex; align-items: center; justify-content: center; gap: 6px; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(52, 211, 153, 0.45); color: #6EE7B7; border-radius: var(--radius-xs); padding: 6px 8px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.02em;">
+      <!-- Hands-Free AI Status Bar + Flash & Original Capture Photo Upload -->
+      <div style="display: grid; grid-template-columns: 1.5fr 0.85fr 0.85fr; gap: 6px; margin-bottom: 8px; align-items: stretch;">
+        <div id="ai-auto-hover-status-pill" style="display: flex; align-items: center; justify-content: center; gap: 6px; background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.45); color: #7DD3FC; border-radius: var(--radius-xs); padding: 6px 8px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.02em;">
           <span class="ai-live-pulse-dot"></span>
-          <span id="ai-auto-hover-status-text">AI AUTO-SCANNING LIVE</span>
+          <span id="ai-auto-hover-status-text">ROI LOCKED • ALIGN</span>
         </div>
         <button type="button" id="btn-ai-toggle-torch" class="btn btn-sm btn-outline">
           ⚡ Flash: OFF
@@ -1831,43 +1876,85 @@
         </label>
       </div>
 
-      <!-- 100% Automatic Rolling 5-Drum Display & Instant Bill Computation -->
-      <div style="margin-bottom: 8px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
-          <span style="font-size: 10.5px; font-weight: 800; color: #38BDF8; text-transform: uppercase; letter-spacing: 0.03em;">
-            AI AUTO-DETECTED READING &amp; BILL COMPUTATION:
-          </span>
-        </div>
-        <div id="ai-roller-drums-container" class="ai-roller-drums-row">
-          <!-- Populated dynamically: 5 animated rolling digital drums -->
-        </div>
-        <div id="ai-live-usage-preview" style="margin-top: 7px;">
-          <!-- Populated dynamically with Previous, AI Current, Usage (Current - Previous), and Total Bill -->
-        </div>
+      <!-- Configurable Meter Register Format (Black & Red Digit Interpretation) -->
+      <div style="display: grid; grid-template-columns: 1.35fr 1fr 0.72fr; gap: 5px; margin-bottom: 8px;">
+        <select id="ai-red-mode-select" class="form-control" style="font-size: 10.5px; padding: 5px 6px;" title="How to interpret red digits on this meter">
+          <option value="EXCLUDE_RED">Red: Exclude (Black m³)</option>
+          <option value="INCLUDE_RED_WHOLE">Red: Include as Digits</option>
+          <option value="BLACK_PLUS_RED_DECIMAL">Red: Decimal (Black.Red)</option>
+          <option value="ALL_MONO_WHOLE">All Mono (No Red)</option>
+        </select>
+        <select id="ai-polarity-mode-select" class="form-control" style="font-size: 10.5px; padding: 5px 6px;" title="Drum contrast polarity">
+          <option value="AUTO">Color: Auto</option>
+          <option value="BLACK_ON_WHITE">Black on White</option>
+          <option value="WHITE_ON_BLACK">White on Black</option>
+        </select>
+        <select id="ai-digit-count-select" class="form-control" style="font-size: 10.5px; padding: 5px 6px;" title="Expected digit count">
+          <option value="0">Digits: Auto</option>
+          <option value="4">4 Digits</option>
+          <option value="5">5 Digits</option>
+          <option value="6">6 Digits</option>
+        </select>
       </div>
 
-      <!-- Hidden canvas for internal strip processing + collapsible demo drawer -->
-      <canvas id="ai-preprocessed-strip-canvas" width="260" height="64" style="display: none;"></canvas>
+      <!-- Cropped ROI Only Preview + Editable Detected Reading -->
+      <div style="margin-bottom: 8px;">
+        <div id="ai-roi-preview-wrap" style="display: none; margin-bottom: 6px; padding: 4px 6px; border-radius: 6px; background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.25); text-align: center;">
+          <div style="font-size: 9px; font-weight: 700; color: #94A3B8; text-transform: uppercase; margin-bottom: 3px;">Cropped Number Window (ROI Only — Processed In-Memory)</div>
+          <canvas id="ai-preprocessed-strip-canvas" width="260" height="56" style="max-width: 100%; height: 34px; border-radius: 4px; background: #FFF; object-fit: contain;"></canvas>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; gap: 6px;">
+          <span style="font-size: 10.5px; font-weight: 800; color: #38BDF8; text-transform: uppercase; letter-spacing: 0.03em;">
+            Detected Reading (Confirm Before Fill):
+          </span>
+          <span id="ai-detected-reading-pill" style="font-family: var(--font-mono); font-size: 12px; font-weight: 800; color: #F8FAFC; background: rgba(15,23,42,0.9); border: 1px solid rgba(56,189,248,0.4); border-radius: 6px; padding: 2px 8px;">--</span>
+        </div>
+
+        <div id="ai-roller-drums-container" class="ai-roller-drums-row">
+          <!-- Populated dynamically: editable rolling drums preserving leading zeros -->
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 6px; margin-top: 6px;">
+          <span style="font-size: 10.5px; color: #94A3B8; font-weight: 700; white-space: nowrap;">Manual Fix:</span>
+          <input type="text" id="ai-manual-reading-input" inputmode="decimal" class="form-control" placeholder="Type exact digits if OCR missed..." style="font-family: var(--font-mono); font-size: 12.5px; font-weight: 800; padding: 5px 8px;">
+        </div>
+
+        <div id="ai-live-usage-preview" style="margin-top: 7px;"></div>
+      </div>
+
       <details style="margin-top: 6px; background: rgba(15, 23, 42, 0.55); border: 1px dashed rgba(56, 189, 248, 0.28); border-radius: var(--radius-xs); padding: 5px 8px;">
         <summary style="font-size: 10px; font-weight: 700; color: #94A3B8; cursor: pointer; user-select: none;">
-           Demo Simulator (Test Without Physical Water Meter)
+           Inference Engine &amp; Test Simulator Options
         </summary>
+        <div style="margin-top: 6px; padding-bottom: 6px; border-bottom: 1px solid rgba(148,163,184,0.2); display: flex; flex-direction: column; gap: 5px;">
+          <label style="font-size: 10px; color: #CBD5E1; font-weight: 700;">Inference Provider:</label>
+          <select id="ai-provider-select" class="form-control" style="font-size: 10.5px; padding: 4px 6px;">
+            <option value="ON_DEVICE">On-Device Offline AI (Default — Works Offline)</option>
+            <option value="ROBOFLOW_HOSTED">Roboflow Hosted API (Requires Internet + API Key)</option>
+          </select>
+          <div id="ai-roboflow-config-box" class="hidden" style="display: flex; flex-direction: column; gap: 4px; padding: 5px; border-radius: 6px; background: rgba(2,132,199,0.12); border: 1px solid rgba(56,189,248,0.3);">
+            <div style="font-size: 9.5px; color: #FDE68A;">Note: Cloud inference transmits captured meter image over internet. Key stays in session memory only.</div>
+            <input type="text" id="ai-roboflow-model-input" class="form-control" placeholder="Model ID (e.g. water-meter-monitoring/1)" value="water-meter-monitoring/1" style="font-size: 10.5px; padding: 4px 6px;">
+            <input type="password" id="ai-roboflow-key-input" class="form-control" placeholder="Roboflow Publishable/Private API Key (session only)" style="font-size: 10.5px; padding: 4px 6px;">
+          </div>
+        </div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 6px;">
           <button type="button" class="btn btn-xs btn-outline ai-sim-btn" data-sim="linflow" style="font-size: 10px; color: #38BDF8; border-color: rgba(56, 189, 248, 0.45); font-weight: 700;">1. Linflow (02549 m³)</button>
           <button type="button" class="btn btn-xs btn-outline ai-sim-btn" data-sim="itron" style="font-size: 10px; color: #34D399; border-color: rgba(52, 211, 153, 0.45); font-weight: 700;">2. Itron (01386 m³)</button>
-          <button type="button" class="btn btn-xs btn-outline ai-sim-btn" data-sim="scratched" style="font-size: 10px;">3. Cloudy Glass</button>
+          <button type="button" class="btn btn-xs btn-outline ai-sim-btn" data-sim="scratched" style="font-size: 10px;">3. Foggy / Blurry</button>
           <button type="button" class="btn btn-xs btn-outline ai-sim-btn" data-sim="moss" style="font-size: 10px; color: #FCA5A5; border-color: rgba(248,113,113,0.4);">4. Moss / "Lumot"</button>
         </div>
       </details>
     </div>
 
     <div class="modal-footer" style="flex-direction: column; gap: 6px; padding: 10px 14px;">
-      <button id="btn-ai-apply-reading" type="button" class="btn btn-primary" style="width: 100%; font-weight: 700; padding: 10px;">
-        ✓ Auto-Calculated — View Reading &amp; Bill
+      <button id="btn-ai-apply-reading" type="button" class="btn btn-primary" style="width: 100%; font-weight: 700; padding: 10px;" disabled>
+        Confirm &amp; Fill Billing Reading
       </button>
-      <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 6px; width: 100%;">
+      <div style="display: grid; grid-template-columns: 1.55fr 0.9fr; gap: 6px; width: 100%;">
         <button id="btn-ai-flag-unreadable" type="button" class="btn btn-xs btn-outline" style="color: #FCA5A5; border-color: rgba(239, 68, 68, 0.45);">
-          ⚠️ Flag Unreadable (Moss / Damage)
+          ⚠️ Save Image &amp; Queue Inspection
         </button>
         <button id="btn-ai-cancel" type="button" class="btn btn-xs btn-outline">
           Close
@@ -1877,29 +1964,82 @@
   </div>
 </div>
 
+<!-- 10. Original Captured Image Viewer & Meter Replacement Modal -->
+<div id="modal-inspection-replace" class="app-modal" style="z-index: 99995;">
+  <div class="modal-backdrop"></div>
+  <div class="modal-card" style="max-width: 440px; width: 95%;">
+    <div class="modal-header">
+      <h3 style="margin: 0; font-size: 14.5px;" id="insp-modal-title">Meter Inspection &amp; Replacement</h3>
+      <button type="button" class="modal-close">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" style="padding: 12px; max-height: 80vh; overflow-y: auto;">
+      <div id="insp-modal-consumer-meta" style="font-size: 12px; color: var(--text-secondary); margin-bottom: 8px;"></div>
+      <div style="background: #06090F; border: 1px solid var(--border); border-radius: 8px; padding: 6px; text-align: center; margin-bottom: 10px;">
+        <img id="insp-modal-orig-img" alt="Original Captured Water Meter" style="max-width: 100%; max-height: 240px; border-radius: 6px; display: none; margin: 0 auto;">
+        <div id="insp-modal-no-img" style="font-size: 11px; color: var(--text-muted); padding: 18px;">No image attached.</div>
+      </div>
+      <div class="form-group" style="margin-bottom: 8px;">
+        <label style="font-size: 11px;">Inspection Status</label>
+        <select id="insp-modal-status-select" class="form-control" style="font-size: 12px;">
+          <option value="PENDING_INSPECTION">PENDING_INSPECTION</option>
+          <option value="CLEANING_REQUIRED">CLEANING_REQUIRED</option>
+          <option value="RESCAN_REQUIRED">RESCAN_REQUIRED</option>
+          <option value="DAMAGE_CONFIRMED">DAMAGE_CONFIRMED</option>
+          <option value="REPLACEMENT_RECOMMENDED">REPLACEMENT_RECOMMENDED</option>
+          <option value="REPLACEMENT_APPROVED">REPLACEMENT_APPROVED</option>
+          <option value="REPLACED">REPLACED</option>
+          <option value="RESOLVED">RESOLVED</option>
+        </select>
+      </div>
+      <div class="form-group" style="margin-bottom: 8px;">
+        <label style="font-size: 11px;">Inspector Findings / Remarks</label>
+        <input type="text" id="insp-modal-findings-input" class="form-control" placeholder="Record cleaning / physical inspection notes...">
+      </div>
+      <div style="padding: 8px; border-radius: 8px; border: 1px dashed rgba(56,189,248,0.35); background: rgba(15,23,42,0.55); margin-top: 8px;">
+        <div style="font-size: 11px; font-weight: 700; color: #38BDF8; margin-bottom: 6px;">Meter Replacement Record (Authorized Personnel Only)</div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px;">
+          <input type="text" id="insp-replace-meter-no" class="form-control" placeholder="New Meter Serial #" style="font-size: 11.5px;">
+          <input type="number" id="insp-replace-baseline" class="form-control" placeholder="New Baseline (m³)" value="0" min="0" style="font-size: 11.5px;">
+        </div>
+        <input type="date" id="insp-replace-date" class="form-control" style="font-size: 11.5px;">
+      </div>
+    </div>
+    <div class="modal-footer" style="display: flex; gap: 6px; flex-wrap: wrap;">
+      <button type="button" id="btn-insp-mark-cleaned" class="btn btn-xs btn-outline" style="color: #4ADE80; border-color: rgba(74,222,128,0.45);">Cleaning Performed</button>
+      <button type="button" id="btn-insp-save-status" class="btn btn-sm btn-primary" style="flex: 1;">Save Inspection</button>
+      <button type="button" id="btn-insp-record-replace" class="btn btn-xs btn-outline" style="color: #FBBF24; border-color: rgba(251,191,36,0.45);">Confirm Replacement</button>
+    </div>
+  </div>
+</div>
+
 <!-- Scripts -->
 <script src="js/icons.js?v=30"></script>
-<script src="js/db.js?v=30"></script>
+<script src="js/db.js?v=51"></script>
 <script src="js/sampleData.js?v=30"></script>
 <script src="js/billing.js?v=30"></script>
-<script src="js/reading.js?v=30"></script>
+<script src="js/reading.js?v=51"></script>
 <script src="js/thermalPrinter.js?v=30"></script>
 <script src="js/a4Statement.js?v=30"></script>
 <script src="js/reports.js?v=30"></script>
-<script src="js/backup.js?v=30"></script>
+<script src="js/backup.js?v=51"></script>
 <script src="js/offlineTileEngine.js?v=45"></script>
 <script src="js/mapEngine.js?v=45"></script>
 <script src="js/maplibreEngine.js?v=45"></script>
 <script src="js/route1DapitonData.js?v=48"></script>
 <script src="vendor/tesseract/tesseract.min.js?v=34"></script>
-<script src="js/scanner/meterProfiles.js?v=34"></script>
-<script src="js/scanner/cameraController.js?v=43"></script>
-<script src="js/scanner/meterDetector.js?v=44"></script>
-<script src="js/scanner/digitRecognizer.js?v=41"></script>
-<script src="js/scanner/readingValidator.js?v=40"></script>
-<script src="js/aiMeterScanner.js?v=43"></script>
-<script src="js/otaUpdater.js?v=45"></script>
-<script src="js/app.js?v=45"></script>
+<script src="js/scanner/meterProfiles.js?v=51"></script>
+<script src="js/scanner/imageQualityService.js?v=51"></script>
+<script src="js/scanner/imageProcessingService.js?v=51"></script>
+<script src="js/scanner/cameraController.js?v=51"></script>
+<script src="js/scanner/meterDetector.js?v=51"></script>
+<script src="js/scanner/digitRecognizer.js?v=52"></script>
+<script src="js/scanner/readingValidator.js?v=51"></script>
+<script src="js/scanner/inspectionService.js?v=51"></script>
+<script src="js/aiMeterScanner.js?v=52"></script>
+<script src="js/otaUpdater.js?v=51"></script>
+<script src="js/app.js?v=51"></script>
 
 </body>
 </html>

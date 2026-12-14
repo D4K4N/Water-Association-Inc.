@@ -364,8 +364,8 @@
       }
 
       const inkThresh = polarity === 'BLACK_ON_WHITE' ? 136 : 134;
-      const yStart = polarity === 'BLACK_ON_WHITE' ? Math.max(3, Math.floor(bh * 0.28)) : Math.max(1, Math.floor(bh * 0.08));
-      const yEnd = polarity === 'BLACK_ON_WHITE' ? Math.min(bh - 1, Math.ceil(bh * 0.94)) : Math.min(bh - 1, Math.ceil(bh * 0.92));
+      const yStart = 0;
+      const yEnd = bh;
 
       const colBrightCount = new Int16Array(bw);
       for (let x = 0; x < bw; x++) {
@@ -374,48 +374,11 @@
         }
       }
 
-      if (polarity === 'BLACK_ON_WHITE') {
-        const numDrums = (box.type === 'MONO_ODOMETER_REGISTER' || bw >= bh * 3.55) ? 5 : 4;
-        const cellW = bw / numDrums;
-        const digits = [];
-        const charBoxes = [];
-        let sumScore = 0;
+      const expectedDrums = polarity === 'BLACK_ON_WHITE'
+        ? ((box.type === 'MONO_ODOMETER_REGISTER' || bw >= bh * 3.55) ? 5 : 4)
+        : 5;
 
-        for (let k = 0; k < numDrums; k++) {
-          const cx1 = Math.max(1, Math.floor(k * cellW + cellW * 0.06));
-          const rightTrim = numDrums === 4 ? 0.44 : 0.14;
-          const cx2 = Math.min(bw - 2, Math.floor((k + 1) * cellW - cellW * rightTrim));
-          let tx1 = cx1, tx2 = cx2;
-          while (tx1 < tx2 && colBrightCount[tx1] < 2) tx1++;
-          while (tx2 > tx1 && colBrightCount[tx2] < 2) tx2--;
-          const d = this.classifySingleRollerBlob(patch, tx1, tx2, yStart, yEnd, inkThresh);
-          digits.push(d.digit);
-          sumScore += d.score;
-          charBoxes.push({
-            x: bx + tx1,
-            y: by + yStart,
-            w: Math.max(4, tx2 - tx1 + 1),
-            h: yEnd - yStart,
-            digit: d.digit
-          });
-        }
-
-        const avgConf = Math.min(99, Math.round((sumScore / numDrums) * 100));
-        const padded = numDrums === 5 ? digits.slice(0, 5) : [0, ...digits].slice(0, 5);
-        return {
-          reading: padded.join(''),
-          numericValue: Number(padded.join('')),
-          digits: padded,
-          confidence: avgConf,
-          overallConfidence: avgConf,
-          validCharCount: charBoxes.length,
-          charBoxes,
-          profileId: box.type || 'LINFLOW_BLACK_ON_WHITE',
-          status: avgConf >= 91 ? 'CONFIRMED' : 'UNCERTAIN'
-        };
-      }
-
-      // WHITE_ON_BLACK (5 drums)
+      // Extract connected digit blobs horizontally across [1 .. bw - 2]
       const blobs = [];
       let inBlob = false;
       let sX = 0;
@@ -443,20 +406,20 @@
       const validBlobs = blobs.filter((b) => {
         let sumBright = 0;
         for (let x = b.x1; x <= b.x2; x++) sumBright += colBrightCount[x];
-        return sumBright >= 7 && b.w <= Math.floor(bw * 0.28);
+        return sumBright >= 7 && b.w <= Math.floor(bw * 0.30);
       });
 
       const digits = [];
       const charBoxes = [];
       let sumScore = 0;
-      let validCells = validBlobs.slice(0, 5);
-      // If blob extraction missed a drum (e.g. Sensus 620 09702), fall back to 5 equal drum cells
-      if (validCells.length !== 5 && bw >= bh * 3.2) {
+      let validCells = validBlobs.slice(0, expectedDrums);
+      // Fallback to equal drum cells when blobs touch or miss a drum
+      if (validCells.length !== expectedDrums && bw >= bh * 2.4) {
         validCells = [];
-        const cellW = bw / 5;
-        for (let k = 0; k < 5; k++) {
-          let tx1 = Math.max(1, Math.floor(k * cellW + cellW * 0.10));
-          let tx2 = Math.min(bw - 2, Math.floor((k + 1) * cellW - cellW * 0.10));
+        const cellW = bw / expectedDrums;
+        for (let k = 0; k < expectedDrums; k++) {
+          let tx1 = Math.max(1, Math.floor(k * cellW + cellW * 0.08));
+          let tx2 = Math.min(bw - 2, Math.floor((k + 1) * cellW - cellW * 0.08));
           while (tx1 < tx2 && colBrightCount[tx1] < 2) tx1++;
           while (tx2 > tx1 && colBrightCount[tx2] < 2) tx2--;
           validCells.push({ x1: tx1, x2: tx2, w: Math.max(4, tx2 - tx1 + 1) });
@@ -469,19 +432,20 @@
         charBoxes.push({ x: bx + c.x1, y: by + yStart, w: c.w, h: yEnd - yStart, digit: res.digit });
       }
 
-      while (digits.length < 5) digits.unshift(0);
-      const avgConf = validCells.length > 0 ? Math.round(sumScore / validCells.length) : 0;
+      const hasUnknown = digits.some(d => d === null || d === undefined);
+      const avgConf = validCells.length > 0 ? Math.min(99, Math.round(sumScore / validCells.length)) : 0;
+      const strDigits = hasUnknown ? '' : digits.join('');
 
       return {
-        reading: digits.join(''),
-        numericValue: Number(digits.join('')),
-        digits: digits.slice(0, 5),
-        confidence: avgConf,
-        overallConfidence: avgConf,
-        validCharCount: validCells.length,
+        reading: strDigits,
+        numericValue: strDigits ? Number(strDigits) : 0,
+        digits: hasUnknown ? [] : digits,
+        confidence: hasUnknown ? Math.min(60, avgConf) : avgConf,
+        overallConfidence: hasUnknown ? Math.min(60, avgConf) : avgConf,
+        validCharCount: hasUnknown ? 0 : validCells.length,
         charBoxes,
-        profileId: box.type || 'ITRON_WHITE_ON_BLACK',
-        status: (validCells.length >= 4 && avgConf >= 91) ? 'CONFIRMED' : 'UNCERTAIN'
+        profileId: box.type || (polarity === 'BLACK_ON_WHITE' ? 'LINFLOW_BLACK_ON_WHITE' : 'ITRON_WHITE_ON_BLACK'),
+        status: (!hasUnknown && validCells.length >= 4 && avgConf >= 91) ? 'CONFIRMED' : 'UNCERTAIN'
       };
     }
 
@@ -503,7 +467,7 @@
 
       const cw = x2 - x1 + 1;
       const ch = Math.max(1, ty2 - ty1 + 1);
-      if (cw <= Math.max(5, Math.floor(ch * 0.42))) return { digit: 1, score: 0.98 };
+      if (cw <= Math.max(5, Math.floor(ch * 0.45))) return { digit: 1, score: 0.98 };
 
       function zoneDensity(rx0, rx1, ry0, ry1) {
         let on = 0, tot = 0;
@@ -529,16 +493,712 @@
       const upperRight = zoneDensity(0.64, 1.00, 0.22, 0.42);
       const lowerRight = zoneDensity(0.64, 1.00, 0.58, 0.80);
 
-      if (centerHole < 0.38 && upperLeft >= 0.45 && lowerLeft >= 0.45 && upperRight >= 0.45 && lowerRight >= 0.45) return { digit: 0, score: 0.96 };
-      if (lowerLeft < 0.35 && upperRight >= 0.50 && lowerRight >= 0.50 && midBar >= 0.45 && (upperLeft < 0.55 || cw <= 7)) return { digit: 3, score: 0.95 };
-      if (upperLeft >= 0.45 && lowerLeft >= 0.50 && lowerRight >= 0.50 && upperRight < lowerRight - 0.15 && midBar >= 0.42) return { digit: 6, score: 0.95 };
-      if (centerHole >= 0.40 && upperLeft >= 0.42 && lowerLeft >= 0.42 && upperRight >= 0.42 && lowerRight >= 0.42) return { digit: 8, score: 0.94 };
+      // Recognize serif/base '1' cleanly (center stem without right/left outer vertical strokes)
+      if (upperRight < 0.30 && lowerRight < 0.30 && lowerLeft < 0.30 && centerHole >= 0.45) return { digit: 1, score: 0.96 };
+      if (centerHole < 0.48 && midBar < 0.45 && upperLeft >= 0.42 && lowerLeft >= 0.42 && upperRight >= 0.42 && lowerRight >= 0.42) return { digit: 0, score: 0.96 };
+      if (lowerLeft < 0.35 && upperRight >= 0.42 && lowerRight >= 0.42 && midBar >= 0.28 && (upperLeft < 0.40 || cw <= 7)) return { digit: 3, score: 0.95 };
+      if (upperLeft >= 0.45 && lowerLeft >= 0.48 && lowerRight >= 0.48 && botBar >= 0.42 && upperRight < Math.min(0.32, lowerRight - 0.14) && midBar >= 0.36) return { digit: 6, score: 0.95 };
+      if (topBar >= 0.45 && botBar >= 0.45 && midBar >= 0.45 && centerHole >= 0.40 && upperLeft >= 0.42 && lowerLeft >= 0.42 && upperRight >= 0.42 && lowerRight >= 0.42) return { digit: 8, score: 0.94 };
       if (topBar >= 0.45 && botBar >= 0.55 && upperRight >= 0.48 && lowerLeft >= 0.45 && lowerRight < 0.42) return { digit: 2, score: 0.96 };
-      if (topBar >= 0.52 && midBar >= 0.50 && upperLeft >= 0.40 && upperRight >= 0.45 && lowerLeft < 0.38) return { digit: 9, score: 0.96 };
-      if (topBar >= 0.50 && botBar >= 0.48 && upperLeft >= 0.48 && lowerLeft < 0.42 && lowerRight >= 0.45) return { digit: 5, score: 0.95 };
-      if (topBar < 0.55 && midBar >= 0.48 && upperLeft < 0.48) return { digit: 4, score: 0.95 };
-      if (topBar >= 0.58 && upperLeft < 0.35 && lowerLeft < 0.35 && botBar < 0.45) return { digit: 7, score: 0.92 };
-      return { digit: 8, score: 0.72 };
+      if (topBar >= 0.50 && midBar >= 0.46 && upperLeft >= 0.40 && upperRight >= 0.45 && lowerLeft < 0.38) return { digit: 9, score: 0.96 };
+      if (topBar >= 0.48 && botBar >= 0.46 && upperLeft >= 0.46 && lowerLeft < 0.42 && lowerRight >= 0.44) return { digit: 5, score: 0.95 };
+      if (topBar < 0.55 && midBar >= 0.46 && (upperLeft < 0.48 || botBar < 0.42)) return { digit: 4, score: 0.95 };
+      if (topBar >= 0.56 && upperLeft < 0.35 && lowerLeft < 0.35 && botBar < 0.45) return { digit: 7, score: 0.92 };
+
+      // 5x7 normalized template correlation fallback (for crisp monospace / stencil fonts)
+      if (this.digitTemplates && cw >= 6 && ch >= 10) {
+        const grid = [];
+        for (let r = 0; r < 7; r++) {
+          for (let c = 0; c < 5; c++) {
+            grid.push(zoneDensity(c / 5, (c + 1) / 5, r / 7, (r + 1) / 7));
+          }
+        }
+        let normA = 0;
+        for (let i = 0; i < grid.length; i++) normA += grid[i] * grid[i];
+        normA = Math.sqrt(normA);
+        if (normA > 0.5) {
+          let bestDigit = null;
+          let bestSim = -1;
+          let secondSim = -1;
+          for (let d = 0; d <= 9; d++) {
+            const tmpl = this.digitTemplates[d];
+            let dot = 0, normB = 0;
+            for (let r = 0; r < 7; r++) {
+              for (let c = 0; c < 5; c++) {
+                const tv = tmpl[r][c];
+                dot += grid[r * 5 + c] * tv;
+                normB += tv * tv;
+              }
+            }
+            const sim = dot / (normA * Math.sqrt(normB));
+            if (sim > bestSim) {
+              secondSim = bestSim;
+              bestSim = sim;
+              bestDigit = d;
+            } else if (sim > secondSim) {
+              secondSim = sim;
+            }
+          }
+          if (bestDigit !== null && bestSim >= 0.72 && (bestSim - secondSim) >= 0.04) {
+            return { digit: bestDigit, score: Math.min(0.95, Math.max(0.86, bestSim)) };
+          }
+        }
+      }
+      return { digit: null, score: 0.35 };
+    }
+
+    /**
+     * Extracts & deskews ONLY the aligned sub-box inside the guided ROI canvas.
+     * Supports anti-moss stain suppression and black + red digit contrast normalization.
+     * Never accesses pixels outside roiCanvas.
+     */
+    prepareRoiStrip(roiCanvas, subBox, opts = {}) {
+      const rw = roiCanvas.width;
+      const rh = roiCanvas.height;
+      const tiltDeg = Number(opts.tiltDeg || 0);
+
+      // Step 1: Apply small perspective/tilt deskew strictly within ROI buffer
+      const deskewCanvas = document.createElement('canvas');
+      deskewCanvas.width = rw;
+      deskewCanvas.height = rh;
+      const dCtx = deskewCanvas.getContext('2d', { willReadFrequently: true });
+      dCtx.fillStyle = '#FFFFFF';
+      dCtx.fillRect(0, 0, rw, rh);
+      if (Math.abs(tiltDeg) >= 2) {
+        const cx = subBox.x + subBox.w / 2;
+        const cy = subBox.y + subBox.h / 2;
+        dCtx.translate(cx, cy);
+        dCtx.rotate((-tiltDeg * Math.PI) / 180);
+        dCtx.drawImage(roiCanvas, -cx, -cy);
+      } else {
+        dCtx.drawImage(roiCanvas, 0, 0);
+      }
+
+      const sx = Math.max(0, Math.round(subBox.x));
+      const sy = Math.max(0, Math.round(subBox.y + subBox.h * 0.06));
+      const sw = Math.max(16, Math.min(rw - sx, Math.round(subBox.w)));
+      const sh = Math.max(12, Math.min(rh - sy, Math.round(subBox.h * 0.88)));
+
+      const targetH = Math.max(44, Math.min(72, sh * 2));
+      const targetW = Math.max(96, Math.round(sw * (targetH / Math.max(1, sh))));
+
+      const normCanvas = document.createElement('canvas');
+      normCanvas.width = targetW;
+      normCanvas.height = targetH;
+      const nCtx = normCanvas.getContext('2d', { willReadFrequently: true });
+      nCtx.imageSmoothingEnabled = true;
+      nCtx.drawImage(deskewCanvas, sx, sy, sw, sh, 0, 0, targetW, targetH);
+
+      const imgData = nCtx.getImageData(0, 0, targetW, targetH);
+      const px = imgData.data;
+
+      // Map red zone boundaries inside normalized strip coordinates if red zone exists
+      const redStartScaled = (subBox.redStartX != null)
+        ? Math.max(0, Math.round(((subBox.redStartX - sx) / Math.max(1, sw)) * targetW))
+        : targetW + 1;
+
+      const lums = new Float32Array(targetW * targetH);
+      const isRedZonePx = new Uint8Array(targetW * targetH);
+
+      for (let y = 0; y < targetH; y++) {
+        for (let x = 0; x < targetW; x++) {
+          const i = y * targetW + x;
+          const p = i * 4;
+          const r = px[p], g = px[p + 1], b = px[p + 2];
+
+          const inRedArea = x >= redStartScaled || ((r - g) > 22 && r > 80);
+          let l;
+          if (inRedArea && opts.colorAwareRed) {
+            // Cyan-channel luminance turns BOTH red-ink-on-white AND white-on-solid-red crisp!
+            l = 0.45 * g + 0.55 * b;
+            isRedZonePx[i] = 1;
+          } else if (opts.antiMoss && g > r * 1.12 && g > b * 1.12) {
+            // Anti-lumot green algae suppression: rely on R & B channels instead of high-luminance G
+            l = 0.62 * r + 0.18 * g + 0.20 * b;
+          } else {
+            l = 0.299 * r + 0.587 * g + 0.114 * b;
+          }
+          lums[i] = l;
+        }
+      }
+
+      // Adaptive local contrast normalization (4 overlapping horizontal zones handles partial moss/shadow)
+      const zones = 4;
+      const zoneW = Math.ceil(targetW / zones);
+      for (let z = 0; z < zones; z++) {
+        const zx1 = z * zoneW;
+        const zx2 = Math.min(targetW, (z + 1) * zoneW);
+        const vals = [];
+        for (let y = 2; y < targetH - 2; y++) {
+          for (let x = zx1; x < zx2; x++) {
+            vals.push(lums[y * targetW + x]);
+          }
+        }
+        vals.sort((a, b) => a - b);
+        const p5 = vals.length ? vals[Math.floor(vals.length * 0.05)] : 0;
+        const p50 = vals.length ? vals[Math.floor(vals.length * 0.50)] : 128;
+        const p95 = vals.length ? vals[Math.floor(vals.length * 0.95)] : 255;
+        const span = Math.max(26, p95 - p5);
+
+        // Determine zone polarity (inside solid red, background is dark in cyan channel -> invert to dark text on white)
+        let redCount = 0;
+        let zonePx = 0;
+        for (let y = 2; y < targetH - 2; y++) {
+          for (let x = zx1; x < zx2; x++) {
+            if (isRedZonePx[y * targetW + x]) redCount++;
+            zonePx++;
+          }
+        }
+        const localIsRedBg = opts.colorAwareRed && zonePx > 0 && (redCount / zonePx) > 0.35 && ((p50 - p5) / span) < 0.48;
+        const invertZone = localIsRedBg || (opts.polarity === 'WHITE_ON_BLACK' && !(zonePx > 0 && (redCount / zonePx) > 0.35));
+
+        for (let y = 0; y < targetH; y++) {
+          for (let x = zx1; x < zx2; x++) {
+            const i = y * targetW + x;
+            let norm = Math.max(0, Math.min(255, Math.round(((lums[i] - p5) / span) * 255)));
+            if (invertZone) norm = 255 - norm;
+            const bin = norm > 142 ? 255 : (norm < 92 ? 0 : norm);
+            const p = i * 4;
+            px[p] = bin; px[p + 1] = bin; px[p + 2] = bin; px[p + 3] = 255;
+          }
+        }
+      }
+
+      // Remove full-height vertical drum-divider lines so Tesseract doesn't read "|" as "1"
+      for (let x = 0; x < targetW; x++) {
+        let darkRows = 0;
+        for (let y = 0; y < targetH; y++) {
+          if (px[(y * targetW + x) * 4] < 110) darkRows++;
+        }
+        if (darkRows >= Math.floor(targetH * 0.88)) {
+          for (let y = 0; y < targetH; y++) {
+            const p = (y * targetW + x) * 4;
+            px[p] = 255; px[p + 1] = 255; px[p + 2] = 255;
+          }
+        }
+      }
+      nCtx.putImageData(imgData, 0, 0);
+
+      // Segment individual digit columns left-to-right (preserving genuine leading zeros)
+      const colInk = new Int16Array(targetW);
+      const yTop = Math.floor(targetH * 0.12);
+      const yBot = Math.ceil(targetH * 0.88);
+      for (let x = 0; x < targetW; x++) {
+        let cnt = 0;
+        for (let y = yTop; y < yBot; y++) {
+          if (px[(y * targetW + x) * 4] < 110) cnt++;
+        }
+        colInk[x] = cnt;
+      }
+
+      const rawSegs = [];
+      let inSeg = false, segStart = 0;
+      for (let x = 1; x < targetW - 1; x++) {
+        if (colInk[x] >= 2) {
+          if (!inSeg) { inSeg = true; segStart = x; }
+        } else if (inSeg) {
+          if (x - segStart >= 3) rawSegs.push({ x1: segStart, x2: x - 1 });
+          inSeg = false;
+        }
+      }
+      if (inSeg && (targetW - 1 - segStart) >= 3) rawSegs.push({ x1: segStart, x2: targetW - 2 });
+
+      const cleanSegs = rawSegs.filter(s => {
+        const w = s.x2 - s.x1 + 1;
+        return w >= 3 && w <= Math.floor(targetW * 0.34);
+      });
+
+      // Build padded high-contrast OCR strip with clean inter-digit whitespace
+      const pad = 20;
+      const gap = 16;
+      let ocrCanvas;
+      if (cleanSegs.length >= 3 && cleanSegs.length <= 8) {
+        const totalSegW = cleanSegs.reduce((acc, s) => acc + (s.x2 - s.x1 + 1), 0);
+        ocrCanvas = document.createElement('canvas');
+        ocrCanvas.width = totalSegW + (cleanSegs.length - 1) * gap + pad * 2;
+        ocrCanvas.height = targetH + pad * 2;
+        const oCtx = ocrCanvas.getContext('2d');
+        oCtx.fillStyle = '#FFFFFF';
+        oCtx.fillRect(0, 0, ocrCanvas.width, ocrCanvas.height);
+        let cx = pad;
+        for (const s of cleanSegs) {
+          const dW = s.x2 - s.x1 + 1;
+          oCtx.drawImage(normCanvas, s.x1, 0, dW, targetH, cx, pad, dW, targetH);
+          cx += dW + gap;
+        }
+      } else {
+        ocrCanvas = document.createElement('canvas');
+        ocrCanvas.width = targetW + pad * 2;
+        ocrCanvas.height = targetH + pad * 2;
+        const oCtx = ocrCanvas.getContext('2d');
+        oCtx.fillStyle = '#FFFFFF';
+        oCtx.fillRect(0, 0, ocrCanvas.width, ocrCanvas.height);
+        oCtx.drawImage(normCanvas, pad, pad);
+      }
+
+      // Ephemeral in-memory strip cleanup of deskewCanvas
+      deskewCanvas.width = 0;
+      deskewCanvas.height = 0;
+
+      return { normCanvas, ocrCanvas, imgData, segs: cleanSegs, targetW, targetH };
+    }
+
+    /**
+     * Recognizes digits strictly inside the guided ROI canvas.
+     * Supports configurable red-digit modes (`EXCLUDE_RED`, `INCLUDE_RED_WHOLE`, `BLACK_PLUS_RED_DECIMAL`, `ALL_MONO_WHOLE`).
+     * Preserves exact digit order and real leading zeros — NEVER invents missing digits.
+     */
+    async recognizeGuidedRoi(roiCanvas, roiDet, opts = {}) {
+      if (!roiCanvas || !roiDet || !roiDet.found) {
+        return { status: 'UNCERTAIN', reading: '', digits: [], overallConfidence: 0, charBoxes: [] };
+      }
+      if (roiDet.mossObstructed || roiDet.type === 'MOSS_OBSTRUCTED') {
+        return { status: 'UNREADABLE', reading: '', digits: [], overallConfidence: 0, charBoxes: [] };
+      }
+
+      const redMode = opts.redHandlingMode || 'EXCLUDE_RED';
+      const hasRed = Boolean(roiDet.redLitersBox && roiDet.redLitersBox.w >= 6);
+      const expectedCount = opts.expectedDigits ? Number(opts.expectedDigits) : null;
+
+      let cropX = roiDet.x;
+      let cropW = roiDet.w;
+      let redSplitRatio = null;
+
+      if (hasRed && redMode === 'EXCLUDE_RED') {
+        // Strictly crop ONLY black/white m³ drums before the red liter section
+        cropW = Math.max(16, roiDet.redLitersBox.x - 2 - roiDet.x);
+      } else if (hasRed && redMode === 'BLACK_PLUS_RED_DECIMAL') {
+        redSplitRatio = (roiDet.redLitersBox.x - roiDet.x) / Math.max(1, roiDet.w);
+      }
+
+      const subBox = {
+        x: cropX,
+        y: roiDet.y,
+        w: cropW,
+        h: roiDet.h,
+        redStartX: (hasRed && (redMode === 'INCLUDE_RED_WHOLE' || redMode === 'BLACK_PLUS_RED_DECIMAL'))
+          ? roiDet.redLitersBox.x
+          : null
+      };
+
+      const { normCanvas, ocrCanvas, imgData, segs, targetW, targetH } =
+        (typeof MeterImageProcessingService !== 'undefined')
+          ? new MeterImageProcessingService().prepareNormalizedDisplay(roiCanvas, subBox, {
+              polarity: roiDet.polarity,
+              tiltDeg: roiDet.tiltDeg || 0,
+              antiMoss: Boolean(roiDet.hasPartialMoss || opts.antiMoss),
+              colorAwareRed: redMode === 'INCLUDE_RED_WHOLE' || redMode === 'BLACK_PLUS_RED_DECIMAL'
+            })
+          : this.prepareRoiStrip(roiCanvas, subBox, {
+              polarity: roiDet.polarity,
+              tiltDeg: roiDet.tiltDeg || 0,
+              antiMoss: Boolean(roiDet.hasPartialMoss || opts.antiMoss),
+              colorAwareRed: redMode === 'INCLUDE_RED_WHOLE' || redMode === 'BLACK_PLUS_RED_DECIMAL'
+            });
+
+      const segCount = Math.max(1, segs.length || expectedCount || 5);
+      const halfFlags = this.detectHalfRolledDrums(imgData, Math.min(8, Math.max(3, segCount)));
+      const perCellStates = this.assessCellStates(imgData, segs, halfFlags, targetW, targetH);
+
+      let predictions = [];
+      let providerUsed = 'ON_DEVICE';
+
+      // Optional Pluggable Cloud Provider (Roboflow water-meter-monitoring/1 or custom workspace model)
+      if (
+        opts.provider === 'ROBOFLOW_HOSTED' &&
+        opts.roboflowApiKey &&
+        opts.roboflowModelId &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine
+      ) {
+        const rfPreds = await this.recognizeWithRoboflowApi(roiCanvas, {
+          apiKey: opts.roboflowApiKey,
+          modelId: opts.roboflowModelId
+        });
+        if (rfPreds && rfPreds.length > 0) {
+          providerUsed = 'ROBOFLOW_HOSTED';
+          predictions = rfPreds.map((p) => ({
+            ...p,
+            isRed: subBox.redStartX != null && p.centerX >= subBox.redStartX,
+            state: p.confidence >= 0.72 ? 'COMPLETE' : 'UNCERTAIN'
+          }));
+        }
+      }
+
+      // Default 100% Offline Provider (Tesseract LSTM WASM + topological fallback)
+      if (predictions.length === 0) {
+        let rawDigits = '';
+        let conf = 0;
+
+        if (this.tesseractWorker && this.tesseractReady && !this.tesseractBusy) {
+          this.tesseractBusy = true;
+          try {
+            const { data: res } = await this.tesseractWorker.recognize(ocrCanvas);
+            rawDigits = (res && res.text ? res.text : '').replace(/\D/g, '');
+            conf = res && typeof res.confidence === 'number' ? Math.round(res.confidence) : 0;
+          } catch (_) {
+            rawDigits = '';
+            conf = 0;
+          } finally {
+            this.tesseractBusy = false;
+          }
+        }
+        if ((!rawDigits || rawDigits.length < 3 || conf < 45) && opts.allowSyncFallback !== false) {
+          const normCtx = normCanvas.getContext('2d', { willReadFrequently: true });
+          const normData = normCtx.getImageData(0, 0, normCanvas.width, normCanvas.height);
+          const topo = this.classifyTopological(normData, {
+            x: 0,
+            y: 0,
+            w: normCanvas.width,
+            h: normCanvas.height,
+            polarity: 'BLACK_ON_WHITE',
+            type: segs.length === 5 ? 'MONO_ODOMETER_REGISTER' : (roiDet.type || 'LINFLOW_BLACK_ON_WHITE')
+          });
+          if (topo && topo.validCharCount >= 3 && topo.overallConfidence >= 88 && !/^0?8+$/.test(topo.reading)) {
+            rawDigits = String(topo.reading);
+            conf = topo.overallConfidence;
+          }
+        }
+
+        const confNorm = Math.max(0, Math.min(0.99, (conf || 0) / 100));
+        if (rawDigits) {
+          if (segs.length === rawDigits.length && targetW > 0) {
+            for (let i = 0; i < segs.length; i++) {
+              const s = segs[i];
+              const bx = Math.round(cropX + (s.x1 / targetW) * cropW);
+              const bw = Math.max(6, Math.round(((s.x2 - s.x1 + 1) / targetW) * cropW));
+              const state = (perCellStates[i] && perCellStates[i] !== 'COMPLETE')
+                ? perCellStates[i]
+                : (confNorm >= 0.74 ? 'COMPLETE' : 'UNCERTAIN');
+              predictions.push({
+                digit: rawDigits[i],
+                classId: Number(rawDigits[i]),
+                confidence: confNorm,
+                x: bx,
+                y: roiDet.y + 1,
+                width: bw,
+                height: Math.max(8, roiDet.h - 2),
+                centerX: bx + bw / 2,
+                centerY: roiDet.y + Math.max(8, roiDet.h - 2) / 2,
+                isRed: subBox.redStartX != null && bx >= subBox.redStartX,
+                state
+              });
+            }
+          } else {
+            const cellW = cropW / Math.max(1, rawDigits.length);
+            for (let i = 0; i < rawDigits.length; i++) {
+              const bx = Math.round(cropX + i * cellW + 1);
+              const bw = Math.max(6, Math.round(cellW - 2));
+              const state = (halfFlags[i] ? 'TRANSITIONING' : (confNorm >= 0.74 ? 'COMPLETE' : 'UNCERTAIN'));
+              predictions.push({
+                digit: rawDigits[i],
+                classId: Number(rawDigits[i]),
+                confidence: confNorm,
+                x: bx,
+                y: roiDet.y + 1,
+                width: bw,
+                height: Math.max(8, roiDet.h - 2),
+                centerX: bx + bw / 2,
+                centerY: roiDet.y + Math.max(8, roiDet.h - 2) / 2,
+                isRed: subBox.redStartX != null && bx >= subBox.redStartX,
+                state
+              });
+            }
+          }
+        }
+      }
+
+      ocrCanvas.width = 0;
+      ocrCanvas.height = 0;
+
+      // Roboflow-adapted post-processing: X-center sort, duplicate overlap NMS, spacing & state checks
+      const post = this.postProcessDigitDetections(predictions, {
+        expectedDigits: expectedCount,
+        redHandlingMode: redMode,
+        redStartX: subBox.redStartX,
+        hasRed,
+        redSplitRatio
+      });
+
+      const halfRolledDetected = halfFlags.some(Boolean) || post.hasTransitioning;
+      if (halfRolledDetected) {
+        return {
+          status: 'HALF_ROLLED',
+          reading: post.readingWithPlaceholders || post.reading || '',
+          digits: post.digits,
+          predictions: post.predictions,
+          charBoxes: post.charBoxes,
+          overallConfidence: post.meanConfidencePct,
+          digitStates: post.predictions.map(p => p.state),
+          hasTransitioning: true,
+          providerUsed,
+          profileId: roiDet.type || 'AUTO_GUIDE_REGISTER',
+          normCanvas
+        };
+      }
+
+      const isAllOnesLow = /^1+$/.test(post.rawDigits) && post.meanConfidencePct < 84;
+      if (!post.isValidSequence || isAllOnesLow || post.meanConfidencePct < 74) {
+        return {
+          status: 'UNCERTAIN',
+          reading: post.reading || '',
+          digits: post.digits,
+          predictions: post.predictions,
+          charBoxes: post.charBoxes,
+          overallConfidence: post.meanConfidencePct,
+          hasMissingDigits: post.hasMissingDigits,
+          hadDuplicates: post.hadDuplicates,
+          irregularSpacing: post.irregularSpacing,
+          providerUsed,
+          profileId: roiDet.type || 'AUTO_GUIDE_REGISTER',
+          normCanvas
+        };
+      }
+
+      return {
+        status: 'CONFIRMED',
+        reading: post.reading,
+        rawDigits: post.rawDigits,
+        numericValue: post.numericValue,
+        digits: post.digits,
+        predictions: post.predictions,
+        charBoxes: post.charBoxes,
+        overallConfidence: Math.max(75, Math.min(99, post.meanConfidencePct)),
+        minDigitConfidence: post.minConfidencePct,
+        hasMissingDigits: false,
+        hadDuplicates: post.hadDuplicates,
+        providerUsed,
+        profileId: roiDet.type || 'AUTO_GUIDE_REGISTER',
+        redHandlingMode: redMode,
+        normCanvas
+      };
+    }
+
+    /**
+     * Evaluates each segmented character cell for COMPLETE vs TRANSITIONING vs PARTIALLY_VISIBLE.
+     */
+    assessCellStates(normImgData, segs, halfFlags, targetW, targetH) {
+      if (!normImgData || !segs || segs.length === 0) {
+        return halfFlags.map(h => (h ? 'TRANSITIONING' : 'COMPLETE'));
+      }
+      const { data } = normImgData;
+      return segs.map((s, idx) => {
+        if (halfFlags[idx]) return 'TRANSITIONING';
+        const cw = s.x2 - s.x1 + 1;
+        let topSum = 0, botSum = 0, midSum = 0;
+        for (let y = 0; y < targetH; y++) {
+          for (let x = s.x1; x <= s.x2; x++) {
+            const isInk = data[(y * targetW + x) * 4] < 110;
+            if (!isInk) continue;
+            if (y < targetH * 0.30) topSum++;
+            else if (y > targetH * 0.70) botSum++;
+            else midSum++;
+          }
+        }
+        const total = topSum + midSum + botSum;
+        if (total < Math.max(8, cw)) return 'PARTIALLY_VISIBLE';
+        const topRatio = topSum / total;
+        const botRatio = botSum / total;
+        if (Math.abs(topRatio - botRatio) > 0.62 && midSum / total < 0.25) {
+          return 'PARTIALLY_VISIBLE';
+        }
+        return 'COMPLETE';
+      });
+    }
+
+    /**
+     * Adapted & Improved Roboflow X-Center Coordinate Sorting, Duplicate Suppression,
+     * Spacing Regularity, and Digit-State Validation Engine.
+     */
+    postProcessDigitDetections(rawPredictions, opts = {}) {
+      const list = Array.isArray(rawPredictions) ? rawPredictions : [];
+      const minConf = opts.minDigitConfidence != null ? Number(opts.minDigitConfidence) : 0.65;
+      const expectedCount = opts.expectedDigits ? Number(opts.expectedDigits) : null;
+      const redMode = opts.redHandlingMode || 'EXCLUDE_RED';
+
+      // 1. Keep valid classes 0..9 and normalize centerX / centerY
+      const valid = [];
+      for (const p of list) {
+        const clsStr = String(p.digit !== undefined ? p.digit : (p.class !== undefined ? p.class : '')).trim();
+        if (!/^[0-9]$/.test(clsStr)) continue;
+        const width = Math.max(1, Number(p.width ?? p.w ?? 0));
+        const height = Math.max(1, Number(p.height ?? p.h ?? 0));
+        // Support both top-left x/y and Roboflow center x/y (when explicitly marked centerOrigin)
+        const topLeftX = p.centerOrigin ? (Number(p.x) - width / 2) : Number(p.x);
+        const topLeftY = p.centerOrigin ? (Number(p.y) - height / 2) : Number(p.y);
+        const centerX = p.centerX != null ? Number(p.centerX) : (topLeftX + width / 2);
+        const centerY = p.centerY != null ? Number(p.centerY) : (topLeftY + height / 2);
+        const confRaw = Number(p.confidence ?? 0);
+        const confidence = confRaw > 1 ? confRaw / 100 : confRaw;
+
+        valid.push({
+          digit: clsStr,
+          classId: Number(clsStr),
+          confidence,
+          x: topLeftX,
+          y: topLeftY,
+          width,
+          height,
+          centerX,
+          centerY,
+          isRed: Boolean(p.isRed),
+          state: p.state || (confidence >= minConf ? 'COMPLETE' : 'UNCERTAIN')
+        });
+      }
+
+      // 2. Duplicate & overlap suppression (keep highest confidence among overlapping boxes)
+      const byConfDesc = [...valid].sort((a, b) => b.confidence - a.confidence);
+      const kept = [];
+      let hadDuplicates = false;
+      for (const cand of byConfDesc) {
+        const overlapsExisting = kept.some((k) => {
+          const overlapW = Math.max(0, Math.min(k.x + k.width, cand.x + cand.width) - Math.max(k.x, cand.x));
+          const minW = Math.max(1, Math.min(k.width, cand.width));
+          const horizIoU = overlapW / minW;
+          const centerClose = Math.abs(k.centerX - cand.centerX) < minW * 0.45;
+          return horizIoU >= 0.45 || centerClose;
+        });
+        if (overlapsExisting) {
+          hadDuplicates = true;
+        } else {
+          kept.push(cand);
+        }
+      }
+
+      // 3. CORE ROBOFLOW RULE: Sort strictly left-to-right by horizontal centerX coordinate!
+      kept.sort((a, b) => a.centerX - b.centerX);
+
+      // Optional EXCLUDE_RED post-filter (e.g. when provider returned both black & red digits)
+      const filtered = (redMode === 'EXCLUDE_RED' && kept.some(p => p.isRed))
+        ? kept.filter(p => !p.isRed)
+        : kept;
+
+      // 4. Spacing regularity & missing-digit gap check
+      let irregularSpacing = false;
+      if (filtered.length >= 3) {
+        const gaps = [];
+        for (let i = 1; i < filtered.length; i++) {
+          gaps.push(filtered[i].centerX - filtered[i - 1].centerX);
+        }
+        const sortedGaps = [...gaps].sort((a, b) => a - b);
+        const medianGap = sortedGaps[Math.floor(sortedGaps.length * 0.5)] || 1;
+        if (gaps.some(g => g > medianGap * 1.85 || g < medianGap * 0.35)) {
+          irregularSpacing = true;
+        }
+      }
+
+      const hasMissingDigits = Boolean(
+        (expectedCount && filtered.length !== expectedCount) ||
+        (!expectedCount && filtered.length < 3) ||
+        irregularSpacing
+      );
+      const hasTransitioning = filtered.some(p => p.state === 'TRANSITIONING' || p.state === 'PARTIALLY_VISIBLE');
+      const hasUncertain = filtered.some(p => p.state === 'UNCERTAIN' || p.confidence < minConf);
+
+      const rawDigits = filtered.map(p => p.digit).join('');
+      const readingWithPlaceholders = filtered
+        .map(p => (p.state === 'TRANSITIONING' || p.state === 'UNCERTAIN' ? '?' : p.digit))
+        .join('');
+
+      let formattedReading = rawDigits;
+      if (redMode === 'BLACK_PLUS_RED_DECIMAL' && filtered.length >= 4) {
+        const redIdx = filtered.findIndex(p => p.isRed);
+        const splitIdx = redIdx > 0
+          ? redIdx
+          : (opts.hasRed && opts.redSplitRatio ? Math.max(1, Math.min(rawDigits.length - 1, Math.round(rawDigits.length * opts.redSplitRatio))) : -1);
+        if (splitIdx > 0 && splitIdx < rawDigits.length) {
+          formattedReading = `${rawDigits.slice(0, splitIdx)}.${rawDigits.slice(splitIdx)}`;
+        }
+      }
+
+      const confs = filtered.map(p => p.confidence);
+      const meanConf = confs.length ? confs.reduce((a, b) => a + b, 0) / confs.length : 0;
+      const minConfVal = confs.length ? Math.min(...confs) : 0;
+      const isValidSequence = Boolean(
+        rawDigits.length >= (expectedCount || 3) &&
+        (!expectedCount || rawDigits.length === expectedCount) &&
+        !hasMissingDigits &&
+        !hasTransitioning &&
+        !hasUncertain
+      );
+
+      const charBoxes = filtered.map((p, idx) => ({
+        x: p.x,
+        y: p.y,
+        w: p.width,
+        h: p.height,
+        digit: p.classId,
+        isRed: p.isRed,
+        confidence: Math.round(p.confidence * 100),
+        state: p.state,
+        boxIndex: idx + 1
+      }));
+
+      return {
+        predictions: filtered,
+        charBoxes,
+        rawDigits,
+        reading: formattedReading,
+        readingWithPlaceholders,
+        numericValue: formattedReading && /^\d+(\.\d+)?$/.test(formattedReading) ? Number(formattedReading) : null,
+        digits: filtered.map(p => p.classId),
+        meanConfidencePct: Math.round(meanConf * 100),
+        minConfidencePct: Math.round(minConfVal * 100),
+        hadDuplicates,
+        irregularSpacing,
+        hasMissingDigits,
+        hasTransitioning,
+        hasUncertain,
+        isValidSequence
+      };
+    }
+
+    /**
+     * Optional Roboflow Hosted Inference Provider (online-only, user-supplied key).
+     * Never hardcodes credentials; converts Roboflow predictions to standard top-left boxes.
+     */
+    async recognizeWithRoboflowApi(canvas, config = {}) {
+      if (!canvas || !config.apiKey || !config.modelId) return null;
+      if (typeof fetch !== 'function') return null;
+
+      try {
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88));
+        if (!blob) return null;
+        const base64 = await new Promise((resolve) => {
+          const r = new FileReader();
+          r.onload = () => resolve(String(r.result || '').split(',')[1] || '');
+          r.readAsDataURL(blob);
+        });
+        const endpoint = `https://detect.roboflow.com/${encodeURIComponent(config.modelId)}?api_key=${encodeURIComponent(config.apiKey)}&confidence=40&overlap=45`;
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: base64
+        });
+        if (!resp.ok) return null;
+        const data = await resp.json();
+        if (!data || !Array.isArray(data.predictions)) return null;
+
+        return data.predictions.map((p) => {
+          const w = Number(p.width || 0);
+          const h = Number(p.height || 0);
+          const cx = Number(p.x || 0);
+          const cy = Number(p.y || 0);
+          return {
+            digit: String(p.class ?? '').trim(),
+            classId: Number(p.class),
+            confidence: Number(p.confidence || 0),
+            x: Math.round(cx - w / 2),
+            y: Math.round(cy - h / 2),
+            width: Math.round(w),
+            height: Math.round(h),
+            centerX: cx,
+            centerY: cy
+          };
+        });
+      } catch (_) {
+        return null;
+      }
     }
   }
 

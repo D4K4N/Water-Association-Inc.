@@ -1,10 +1,11 @@
 /**
- * Dicklum Water Association - IndexedDB Storage Engine (Version 2)
- * Provides persistent offline storage for Consumers, Meters, Clusters, Readings, Bills, Routes, and Settings.
+ * Dicklum Water Association - IndexedDB Storage Engine (Version 3)
+ * Provides persistent offline storage for Consumers, Meters, Clusters, Readings, Bills,
+ * Routes, Settings, Original Meter Image Blobs (`meterImages`), and Inspection Queue (`inspections`).
  */
 
 const DB_NAME = 'DicklumWaterDB_AI';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 class WaterDB {
   constructor() {
@@ -73,6 +74,26 @@ class WaterDB {
         // Settings Store
         if (!db.objectStoreNames.contains('settings')) {
           db.createObjectStore('settings', { keyPath: 'key' });
+        }
+
+        // Meter Images Store (Original captured Blob images linked to consumers & meters)
+        if (!db.objectStoreNames.contains('meterImages')) {
+          const imgStore = db.createObjectStore('meterImages', { keyPath: 'id' });
+          imgStore.createIndex('consumerId', 'consumerId', { unique: false });
+          imgStore.createIndex('meterId', 'meterId', { unique: false });
+          imgStore.createIndex('readingId', 'readingId', { unique: false });
+          imgStore.createIndex('classification', 'classification', { unique: false });
+          imgStore.createIndex('createdAt', 'createdAt', { unique: false });
+        }
+
+        // Meter Inspection & Possible Replacement Queue Store
+        if (!db.objectStoreNames.contains('inspections')) {
+          const inspStore = db.createObjectStore('inspections', { keyPath: 'id' });
+          inspStore.createIndex('consumerId', 'consumerId', { unique: false });
+          inspStore.createIndex('meterId', 'meterId', { unique: false });
+          inspStore.createIndex('status', 'status', { unique: false });
+          inspStore.createIndex('classification', 'classification', { unique: false });
+          inspStore.createIndex('createdAt', 'createdAt', { unique: false });
         }
       };
 
@@ -334,20 +355,85 @@ class WaterDB {
     return this.put('clusters', cluster);
   }
 
-  // --- Full Backup and Restore ---
+  // --- Backup Blob Serialization Helpers & Full Backup / Restore ---
 
-  async dumpAllData() {
-    const stores = ['consumers', 'meters', 'clusters', 'readings', 'bills', 'routes', 'settings'];
+  _blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      if (!blob || typeof FileReader === 'undefined') {
+        resolve(null);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error || new Error('Failed to encode image Blob'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  _dataUrlToBlob(dataUrl, fallbackType = 'image/jpeg') {
+    if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.includes(',')) return null;
+    try {
+      const [header, b64] = dataUrl.split(',');
+      const mimeMatch = header.match(/:(.*?);/);
+      const mime = mimeMatch ? mimeMatch[1] : fallbackType;
+      const bin = atob(b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return new Blob([arr], { type: mime });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async putQuotaSafe(storeName, item) {
+    try {
+      return await this.put(storeName, item);
+    } catch (err) {
+      if (err && (err.name === 'QuotaExceededError' || err.code === 22)) {
+        const qErr = new Error('Device storage quota is full. Please export a backup and free space before capturing more meter images.');
+        qErr.code = 'QUOTA_EXCEEDED';
+        throw qErr;
+      }
+      throw err;
+    }
+  }
+
+  async dumpAllData(opts = { includeImages: true }) {
+    const baseStores = ['consumers', 'meters', 'clusters', 'readings', 'bills', 'routes', 'settings', 'inspections'];
     const backup = {
-      version: 2,
+      version: 3,
       appName: 'Dicklum Water Association System',
       exportedAt: new Date().toISOString(),
       summary: {},
       data: {}
     };
-    for (const store of stores) {
-      backup.data[store] = await this.getAll(store);
+    for (const store of baseStores) {
+      try {
+        backup.data[store] = await this.getAll(store);
+      } catch (_) {
+        backup.data[store] = [];
+      }
       backup.summary[store] = backup.data[store].length;
+    }
+
+    if (opts && opts.includeImages !== false) {
+      try {
+        const rawImages = await this.getAll('meterImages');
+        const exportedImages = [];
+        for (const rec of rawImages) {
+          const copy = Object.assign({}, rec);
+          if (copy.originalBlob && typeof Blob !== 'undefined' && copy.originalBlob instanceof Blob) {
+            copy.imageDataUrl = await this._blobToDataUrl(copy.originalBlob);
+            delete copy.originalBlob;
+          }
+          exportedImages.push(copy);
+        }
+        backup.data.meterImages = exportedImages;
+        backup.summary.meterImages = exportedImages.length;
+      } catch (_) {
+        backup.data.meterImages = [];
+        backup.summary.meterImages = 0;
+      }
     }
     return backup;
   }
@@ -359,13 +445,26 @@ class WaterDB {
     if (!rawData) {
       throw new Error('Invalid backup file format. Expected a valid Dicklum Water Association backup.');
     }
-    const stores = ['consumers', 'meters', 'clusters', 'readings', 'bills', 'routes', 'settings'];
-    for (const store of stores) {
+    const baseStores = ['consumers', 'meters', 'clusters', 'readings', 'bills', 'routes', 'settings', 'inspections'];
+    for (const store of baseStores) {
       if (Array.isArray(rawData[store])) {
         await this.clear(store);
         for (const item of rawData[store]) {
           await this.put(store, item);
         }
+      }
+    }
+
+    if (Array.isArray(rawData.meterImages)) {
+      await this.clear('meterImages');
+      for (const rec of rawData.meterImages) {
+        const restored = Object.assign({}, rec);
+        if (restored.imageDataUrl && !restored.originalBlob) {
+          const blob = this._dataUrlToBlob(restored.imageDataUrl, restored.mimeType || 'image/jpeg');
+          if (blob) restored.originalBlob = blob;
+          delete restored.imageDataUrl;
+        }
+        await this.putQuotaSafe('meterImages', restored);
       }
     }
 
@@ -440,9 +539,13 @@ class WaterDB {
    */
   async wipeCleanSlate() {
     await this.ready();
-    const storesToClear = ['consumers', 'meters', 'clusters', 'readings', 'bills', 'routes'];
+    const storesToClear = ['consumers', 'meters', 'clusters', 'readings', 'bills', 'routes', 'meterImages', 'inspections'];
     for (const store of storesToClear) {
-      await this.clear(store);
+      try {
+        if (!this.db || !this.db.objectStoreNames || this.db.objectStoreNames.contains(store)) {
+          await this.clear(store);
+        }
+      } catch (_) {}
     }
     await this.put('settings', { key: 'freshStart', value: true });
     // Guarantee basic default tariff and association settings exist
@@ -476,5 +579,10 @@ class WaterDB {
   }
 }
 
-// Export singleton instance
-window.db = new WaterDB();
+// Export singleton instance in browser; export class for automated tests
+if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+  window.db = new WaterDB();
+}
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { WaterDB, DB_NAME, DB_VERSION };
+}

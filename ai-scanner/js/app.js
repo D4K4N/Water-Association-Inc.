@@ -489,6 +489,7 @@ class WaterBillingApp {
       this.renderSettingsZonesAndClusters();
       this.renderZoneExportCenter();
       this.refreshPinSecurityBadge();
+      this.renderInspectionQueue();
     }
 
     if (viewId === 'view-map') {
@@ -1838,6 +1839,12 @@ class WaterBillingApp {
     }
 
     try {
+      const aiImageId = currInput && currInput.dataset ? (currInput.dataset.aiImageId || null) : null;
+      let aiMetaParsed = null;
+      if (currInput && currInput.dataset && currInput.dataset.aiMetadata) {
+        try { aiMetaParsed = JSON.parse(currInput.dataset.aiMetadata); } catch (_) {}
+      }
+
       const result = await window.readingModule.saveReading({
         consumerId: this.activeConsumer.id,
         meterId: this.activeMeter ? this.activeMeter.id : null,
@@ -1847,8 +1854,15 @@ class WaterBillingApp {
         readerName: (this.cachedSettings.reader && this.cachedSettings.reader.name) || '',
         notes: notes,
         isRolloverOverride: isOverride,
-        photoDataUrl: photoDataUrl
+        photoDataUrl: photoDataUrl,
+        imageId: aiImageId,
+        aiMetadata: aiMetaParsed
       });
+
+      if (currInput && currInput.dataset) {
+        delete currInput.dataset.aiImageId;
+        delete currInput.dataset.aiMetadata;
+      }
 
       await this.refreshDataCache();
       this.syncPinsToMap();
@@ -6074,8 +6088,10 @@ class WaterBillingApp {
             const rCount = (innerData.readings || []).length;
             const bCount = (innerData.bills || []).length;
             const rtCount = (innerData.routes || []).length;
+            const imgCount = (innerData.meterImages || []).length;
+            const inspCount = (innerData.inspections || []).length;
 
-            const confirmMsg = `Backup verification successful.\n\nFile contains:\n• ${cCount} Consumers (Folders & House Pins)\n• ${mCount} Water Meters\n• ${rCount} Meter Readings\n• ${bCount} Water Bills\n• ${rtCount} Walking Routes\n\nClick OK to restore all pinned locations and consumer folders.`;
+            const confirmMsg = `Backup verification successful.\n\nFile contains:\n• ${cCount} Consumers (Folders & House Pins)\n• ${mCount} Water Meters\n• ${rCount} Meter Readings\n• ${bCount} Water Bills\n• ${rtCount} Walking Routes\n• ${imgCount} Captured Meter Images\n• ${inspCount} Meter Inspection Cases\n\nClick OK to restore all pinned locations and consumer folders.`;
             
             if (!confirm(confirmMsg)) return;
 
@@ -6089,6 +6105,7 @@ class WaterBillingApp {
             this.populateQuickConsumerSelect();
             this.renderStats();
             try { await this.renderZoneExportCenter(); } catch (_) {}
+            try { await this.renderInspectionQueue(); } catch (_) {}
             this.autoSyncToOfficePcSilent();
             fileInput.value = '';
             alert(`Database restored 100% intact (${cCount} Consumers, ${mCount} Water Meters, ${bCount} Bills). All pinned locations and consumer folders are ready!`);
@@ -6262,6 +6279,9 @@ class WaterBillingApp {
         await this.renderZoneExportCenter();
       });
     }
+
+    // Bind AI Inspection & Replacement Queue Controls (Phase 6)
+    this.bindInspectionQueueEvents();
 
     // Zone 1, Zone 2, Zone 3, Zone 4, and All Zones PDF / Excel Export Buttons
     const zoneCardsContainer = document.getElementById('zone-export-cards-container');
@@ -6891,6 +6911,208 @@ class WaterBillingApp {
     document.getElementById('btn-save-drop-pin').addEventListener('click', () => {
       this.saveDroppedPin();
     });
+  }
+
+  // --- Phase 6: Unreadable Meter Inspection & Possible Replacement Management ---
+
+  bindInspectionQueueEvents() {
+    this._inspFilter = this._inspFilter || 'OPEN';
+    this._inspBlobUrls = this._inspBlobUrls || [];
+
+    const filterRow = document.getElementById('inspections-filter-row');
+    if (filterRow) {
+      filterRow.addEventListener('click', async (e) => {
+        const chip = e.target.closest('.insp-filter-chip');
+        if (!chip) return;
+        this._inspFilter = chip.dataset.inspFilter || 'OPEN';
+        filterRow.querySelectorAll('.insp-filter-chip').forEach(c => {
+          c.classList.toggle('active', c === chip);
+        });
+        await this.renderInspectionQueue();
+      });
+    }
+
+    const btnSaveStatus = document.getElementById('btn-insp-save-status');
+    if (btnSaveStatus) {
+      btnSaveStatus.addEventListener('click', async () => {
+        if (!this._activeInspectionId || !window.DicklumInspectionServices) return;
+        const svc = new window.DicklumInspectionServices.MeterInspectionService(window.db);
+        const status = document.getElementById('insp-modal-status-select')?.value;
+        const findings = document.getElementById('insp-modal-findings-input')?.value || '';
+        await svc.updateInspectionStatus(this._activeInspectionId, { status, findings });
+        document.getElementById('modal-inspection-replace')?.classList.remove('active');
+        await this.renderInspectionQueue();
+        this.showToast(`Inspection updated to ${status}.`, 2400);
+      });
+    }
+
+    const btnMarkCleaned = document.getElementById('btn-insp-mark-cleaned');
+    if (btnMarkCleaned) {
+      btnMarkCleaned.addEventListener('click', async () => {
+        if (!this._activeInspectionId || !window.DicklumInspectionServices) return;
+        const svc = new window.DicklumInspectionServices.MeterInspectionService(window.db);
+        const findings = document.getElementById('insp-modal-findings-input')?.value || 'Glass cleaned in field; ready for rescan.';
+        await svc.updateInspectionStatus(this._activeInspectionId, {
+          cleaningPerformed: true,
+          findings
+        });
+        document.getElementById('modal-inspection-replace')?.classList.remove('active');
+        await this.renderInspectionQueue();
+        this.showToast('Cleaning recorded — status set to RESCAN_REQUIRED.', 2600);
+      });
+    }
+
+    const btnRecordReplace = document.getElementById('btn-insp-record-replace');
+    if (btnRecordReplace) {
+      btnRecordReplace.addEventListener('click', async () => {
+        if (!this._activeInspectionId || !window.DicklumInspectionServices) return;
+        const newMeterNo = (document.getElementById('insp-replace-meter-no')?.value || '').trim();
+        const replacementDate = document.getElementById('insp-replace-date')?.value || new Date().toISOString().split('T')[0];
+        const newBaseline = Number(document.getElementById('insp-replace-baseline')?.value || 0);
+        const findings = document.getElementById('insp-modal-findings-input')?.value || `Meter replaced with ${newMeterNo}`;
+        if (!newMeterNo) {
+          alert('Enter the new water meter serial number before confirming replacement.');
+          return;
+        }
+        const svc = new window.DicklumInspectionServices.MeterInspectionService(window.db);
+        const updated = await svc.recordMeterReplacement(this._activeInspectionId, {
+          newMeterNo,
+          replacementDate,
+          newBaselineReading: newBaseline,
+          findings
+        });
+        await this.refreshDataCache();
+        this.syncPinsToMap();
+        document.getElementById('modal-inspection-replace')?.classList.remove('active');
+        await this.renderInspectionQueue();
+        this.showToast(`Meter replaced (${newMeterNo}, baseline ${newBaseline} m³).`, 3000);
+        if (updated.consumerId && confirm('Meter replacement saved! Open Reading screen now to record initial baseline?')) {
+          await this.startReadingForConsumer(updated.consumerId);
+        }
+      });
+    }
+  }
+
+  async renderInspectionQueue() {
+    const container = document.getElementById('inspections-list-container');
+    const badge = document.getElementById('inspections-count-badge');
+    if (!container || !window.DicklumInspectionServices) return;
+
+    // Revoke previous Blob object URLs to prevent Android memory leaks
+    if (Array.isArray(this._inspBlobUrls)) {
+      this._inspBlobUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch (_) {} });
+    }
+    this._inspBlobUrls = [];
+
+    const svc = new window.DicklumInspectionServices.MeterInspectionService(window.db);
+    const imgSvc = new window.DicklumInspectionServices.MeterImageStorageService(window.db);
+    const openCount = (await svc.listInspections('OPEN')).length;
+    if (badge) {
+      badge.textContent = `${openCount} OPEN`;
+      badge.className = openCount > 0 ? 'badge badge-warning' : 'badge badge-success';
+    }
+
+    const items = await svc.listInspections(this._inspFilter || 'OPEN');
+    if (items.length === 0) {
+      container.innerHTML = `<div style="font-size: 11.5px; color: var(--text-muted); padding: 12px 4px; text-align: center;">No inspection records matching filter "${this._inspFilter || 'OPEN'}".</div>`;
+      return;
+    }
+
+    const esc = (s) => String(s || '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+    const htmlParts = [];
+    for (const item of items.slice(0, 60)) {
+      let thumbHtml = '<div style="width:58px;height:58px;border-radius:6px;background:#0F172A;border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:9px;color:#64748B;">No Img</div>';
+      if (item.imageId) {
+        try {
+          const imgRec = await imgSvc.getImage(item.imageId);
+          if (imgRec && imgRec.originalBlob && typeof URL !== 'undefined' && URL.createObjectURL) {
+            const objUrl = URL.createObjectURL(imgRec.originalBlob);
+            this._inspBlobUrls.push(objUrl);
+            thumbHtml = `<img src="${objUrl}" alt="Meter" style="width:58px;height:58px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex-shrink:0;">`;
+          }
+        } catch (_) {}
+      }
+
+      const dtStr = item.createdAt ? new Date(item.createdAt).toLocaleDateString() : '';
+      htmlParts.push(`
+        <div style="display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);">
+          ${thumbHtml}
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong style="font-size:12.5px;color:var(--text-primary);">${esc(item.consumerName || 'Consumer')}</strong>
+              <span class="badge badge-warning" style="font-size:9px;">${esc(item.classification)}</span>
+              <span class="badge badge-info" style="font-size:9px;">${esc(item.status)}</span>
+            </div>
+            <div style="font-size:10.5px;color:var(--text-muted);margin-top:2px;">
+              Acct: ${esc(item.accountNo)} • Meter: ${esc(item.meterNo)} • Prev: ${Number(item.previousReading || 0)} m³ • ${dtStr}
+            </div>
+            <div style="font-size:10.5px;color:var(--text-secondary);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${esc(item.findings || item.aiReason || '')}
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <button type="button" class="btn btn-xs btn-primary btn-open-insp-modal" data-insp-id="${esc(item.id)}" style="white-space:nowrap;">Inspect</button>
+            ${item.consumerId ? `<button type="button" class="btn btn-xs btn-outline btn-rescan-insp" data-cid="${esc(item.consumerId)}" style="white-space:nowrap;">Rescan</button>` : ''}
+          </div>
+        </div>
+      `);
+    }
+
+    container.innerHTML = htmlParts.join('');
+    container.querySelectorAll('.btn-open-insp-modal').forEach(b => {
+      b.addEventListener('click', () => this.openInspectionModal(b.dataset.inspId));
+    });
+    container.querySelectorAll('.btn-rescan-insp').forEach(b => {
+      b.addEventListener('click', () => this.startReadingForConsumer(b.dataset.cid));
+    });
+  }
+
+  async openInspectionModal(inspectionId) {
+    if (!inspectionId || !window.DicklumInspectionServices) return;
+    const rec = await window.db.get('inspections', inspectionId);
+    if (!rec) return;
+    this._activeInspectionId = inspectionId;
+
+    const modal = document.getElementById('modal-inspection-replace');
+    if (!modal) return;
+    const metaEl = document.getElementById('insp-modal-consumer-meta');
+    if (metaEl) {
+      metaEl.innerHTML = `<strong>${rec.consumerName || 'Consumer'}</strong> (${rec.accountNo || 'N/A'})<br>Meter: <strong>${rec.meterNo || 'N/A'}</strong> • Prev Reading: <strong>${rec.previousReading || 0} m³</strong> • AI Class: <strong>${rec.classification}</strong>`;
+    }
+
+    const imgEl = document.getElementById('insp-modal-orig-img');
+    const noImgEl = document.getElementById('insp-modal-no-img');
+    if (imgEl && noImgEl) {
+      imgEl.style.display = 'none';
+      noImgEl.style.display = 'block';
+      if (rec.imageId) {
+        try {
+          const imgSvc = new window.DicklumInspectionServices.MeterImageStorageService(window.db);
+          const imgRec = await imgSvc.getImage(rec.imageId);
+          if (imgRec && imgRec.originalBlob && typeof URL !== 'undefined' && URL.createObjectURL) {
+            const url = URL.createObjectURL(imgRec.originalBlob);
+            this._inspBlobUrls = this._inspBlobUrls || [];
+            this._inspBlobUrls.push(url);
+            imgEl.src = url;
+            imgEl.style.display = 'block';
+            noImgEl.style.display = 'none';
+          }
+        } catch (_) {}
+      }
+    }
+
+    const stSel = document.getElementById('insp-modal-status-select');
+    if (stSel) stSel.value = rec.status || 'PENDING_INSPECTION';
+    const findInp = document.getElementById('insp-modal-findings-input');
+    if (findInp) findInp.value = rec.findings || rec.aiReason || '';
+    const repNo = document.getElementById('insp-replace-meter-no');
+    if (repNo) repNo.value = rec.replacedMeterNo || '';
+    const repBase = document.getElementById('insp-replace-baseline');
+    if (repBase) repBase.value = rec.newBaselineReading != null ? rec.newBaselineReading : 0;
+    const repDate = document.getElementById('insp-replace-date');
+    if (repDate) repDate.value = rec.replacementDate || new Date().toISOString().split('T')[0];
+
+    modal.classList.add('active');
   }
 }
 

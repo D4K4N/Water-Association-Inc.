@@ -16,6 +16,7 @@
       // Reusable in-memory offscreen canvases (zero permanent photo storage)
       this._fullCanvas = null;
       this._analysisCanvas = null;
+      this._roiCanvas = null;
     }
 
     isSupported() {
@@ -182,6 +183,140 @@
       };
     }
 
+    /**
+     * Maps the fixed rectangular guide frame onto intrinsic camera/canvas pixel coordinates,
+     * compensating for CSS `object-fit: cover` aspect-ratio cropping.
+     */
+    computeGuideRectInSource(sourceW, sourceH, wrapEl = null, guideEl = null) {
+      const def = {
+        x: Math.round(sourceW * 0.12),
+        y: Math.round(sourceH * 0.36),
+        w: Math.max(40, Math.round(sourceW * 0.76)),
+        h: Math.max(20, Math.round(sourceH * 0.28))
+      };
+      if (!wrapEl || !guideEl || typeof wrapEl.getBoundingClientRect !== 'function') {
+        return def;
+      }
+
+      const wr = wrapEl.getBoundingClientRect();
+      const gr = guideEl.getBoundingClientRect();
+      if (!wr.width || !wr.height || !gr.width || !gr.height) {
+        return def;
+      }
+
+      // Compute object-fit: cover uniform scale & offset inside wrapEl
+      const scale = Math.max(wr.width / sourceW, wr.height / sourceH);
+      const dispW = sourceW * scale;
+      const dispH = sourceH * scale;
+      const offsetX = (wr.width - dispW) / 2;
+      const offsetY = (wr.height - dispH) / 2;
+
+      const relX = (gr.left - wr.left) - offsetX;
+      const relY = (gr.top - wr.top) - offsetY;
+
+      const sx = Math.max(0, Math.round(relX / scale));
+      const sy = Math.max(0, Math.round(relY / scale));
+      const sw = Math.min(sourceW - sx, Math.max(32, Math.round(gr.width / scale)));
+      const sh = Math.min(sourceH - sy, Math.max(16, Math.round(gr.height / scale)));
+      return { x: sx, y: sy, w: sw, h: sh };
+    }
+
+    /**
+     * Captures ONLY the Region of Interest (ROI) inside the fixed rectangular guide
+     * into ephemeral in-memory canvas buffers. Never runs OCR outside the guide ROI.
+     */
+    captureGuidedRoiFrame(videoEl, simCanvas, wrapEl = null, guideEl = null, roiTargetW = 360) {
+      const frames = this.captureAnalysisAndFullFrames(videoEl, simCanvas, 480);
+      if (!frames) return null;
+
+      const { fullCanvas, fullW, fullH, analysisW, analysisH } = frames;
+      const roiFullRect = this.computeGuideRectInSource(fullW, fullH, wrapEl, guideEl);
+
+      // Crop STRICTLY the guided ROI at normalized width (high crispness, fast on Android)
+      const roiW = Math.max(160, roiTargetW);
+      const roiH = Math.max(48, Math.round(roiFullRect.h * (roiW / Math.max(1, roiFullRect.w))));
+      if (!this._roiCanvas) this._roiCanvas = document.createElement('canvas');
+      if (this._roiCanvas.width !== roiW || this._roiCanvas.height !== roiH) {
+        this._roiCanvas.width = roiW;
+        this._roiCanvas.height = roiH;
+      }
+      const roiCtx = this._roiCanvas.getContext('2d', { willReadFrequently: true });
+      roiCtx.imageSmoothingEnabled = true;
+      roiCtx.drawImage(
+        fullCanvas,
+        roiFullRect.x, roiFullRect.y, roiFullRect.w, roiFullRect.h,
+        0, 0, roiW, roiH
+      );
+
+      // Also expose guide rect scaled into analysis space for clean viewfinder overlay feedback
+      const roiNorm = {
+        nx: roiFullRect.x / Math.max(1, fullW),
+        ny: roiFullRect.y / Math.max(1, fullH),
+        nw: roiFullRect.w / Math.max(1, fullW),
+        nh: roiFullRect.h / Math.max(1, fullH)
+      };
+
+      return {
+        roiCanvas: this._roiCanvas,
+        roiW,
+        roiH,
+        roiFullRect,
+        roiNorm,
+        fullCanvas,
+        fullW,
+        fullH,
+        analysisW,
+        analysisH
+      };
+    }
+
+    /**
+     * Captures the UNMODIFIED original full-resolution meter scene as a compressed binary Blob
+     * (never cropped/enhanced-only) for permanent IndexedDB inspection & consumer audit storage.
+     */
+    async captureOriginalStillBlob(videoEl, simCanvas, quality = 0.88) {
+      let source = null;
+      let w = 0;
+      let h = 0;
+
+      if (simCanvas && simCanvas.style.display !== 'none' && simCanvas.width > 0) {
+        source = simCanvas;
+        w = simCanvas.width;
+        h = simCanvas.height;
+      } else if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+        source = videoEl;
+        w = videoEl.videoWidth;
+        h = videoEl.videoHeight;
+      }
+      if (!source || !w || !h) return null;
+
+      if (!this._fullCanvas) this._fullCanvas = document.createElement('canvas');
+      if (this._fullCanvas.width !== w || this._fullCanvas.height !== h) {
+        this._fullCanvas.width = w;
+        this._fullCanvas.height = h;
+      }
+      const ctx = this._fullCanvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(source, 0, 0, w, h);
+
+      const blob = await new Promise((resolve) => {
+        if (typeof this._fullCanvas.toBlob === 'function') {
+          this._fullCanvas.toBlob((b) => resolve(b), 'image/jpeg', quality);
+        } else {
+          resolve(null);
+        }
+      });
+
+      if (!blob) return null;
+      return {
+        blob,
+        mimeType: blob.type || 'image/jpeg',
+        byteSize: blob.size || 0,
+        width: w,
+        height: h,
+        capturedAt: new Date().toISOString()
+      };
+    }
+
     stop() {
       if (this.videoTrack && this.torchEnabled) {
         try {
@@ -196,6 +331,14 @@
       this.stream = null;
       this.videoTrack = null;
       this.torchEnabled = false;
+
+      // Scrub ephemeral frame buffers from memory immediately on stop
+      [this._fullCanvas, this._analysisCanvas, this._roiCanvas].forEach((c) => {
+        if (c) {
+          c.width = 0;
+          c.height = 0;
+        }
+      });
     }
   }
 

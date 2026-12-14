@@ -653,6 +653,394 @@
         trackingState: 'SEARCHING FOR METER'
       };
     }
+
+    /**
+     * Estimates register tilt angle (-14° to +14°) from horizontal row-projection contrast peak.
+     * Used strictly inside the cropped ROI for perspective/deskew correction before OCR.
+     */
+    estimateTiltAngle(lum, w, h) {
+      let bestAngle = 0;
+      let bestEnergy = -1;
+      const cx = w / 2;
+      const cy = h / 2;
+      const xStart = Math.floor(w * 0.12);
+      const xEnd = Math.ceil(w * 0.88);
+      const rowMeans = new Float32Array(h);
+
+      for (let deg = -14; deg <= 14; deg += 2) {
+        const rad = (deg * Math.PI) / 180;
+        const sinA = Math.sin(rad);
+        const cosA = Math.cos(rad);
+        rowMeans.fill(0);
+        let energy = 0;
+
+        for (let ry = 4; ry < h - 4; ry += 2) {
+          let sum = 0;
+          let cnt = 0;
+          for (let rx = xStart; rx < xEnd; rx += 3) {
+            const dx = rx - cx;
+            const dy = ry - cy;
+            const sx = Math.round(cx + dx * cosA + dy * sinA);
+            const sy = Math.round(cy - dx * sinA + dy * cosA);
+            if (sx >= 0 && sx < w && sy >= 0 && sy < h) {
+              sum += lum[sy * w + sx];
+              cnt++;
+            }
+          }
+          if (cnt > 0) rowMeans[ry] = sum / cnt;
+        }
+
+        // Sharp horizontal row transitions peak when digit rows & drum edges are perfectly horizontal
+        for (let ry = 6; ry < h - 6; ry += 2) {
+          const d = rowMeans[ry] - rowMeans[ry - 2];
+          energy += d * d;
+        }
+        // Small preference for 0° so nearly upright frames aren't unnecessarily rotated
+        const zeroBias = deg === 0 ? 1.04 : 1.0;
+        if (energy * zeroBias > bestEnergy) {
+          bestEnergy = energy * zeroBias;
+          bestAngle = deg;
+        }
+      }
+      return Math.abs(bestAngle) >= 2 ? bestAngle : 0;
+    }
+
+    /**
+     * Strict ROI-Only Meter Register Analyzer.
+     * Inspects ONLY the fixed rectangular guide crop:
+     * 1. Rejects blurry or fast-moving frames.
+     * 2. Rejects moss-obstructed / unreadable register windows (while allowing partial green stain suppression).
+     * 3. Rejects blank meter bodies, walls, or background without a multi-digit odometer band.
+     * 4. Rejects shifted/clipped numbers outside the guide edges.
+     * 5. Detects black digits + red digits & estimates tilt angle for deskewing.
+     */
+    analyzeGuidedRoi(roiImgData, opts = {}) {
+      if (!roiImgData || !roiImgData.width || !roiImgData.height) {
+        return { found: false, status: 'SEARCHING', reason: 'Empty ROI frame' };
+      }
+
+      const w = roiImgData.width;
+      const h = roiImgData.height;
+      const data = roiImgData.data;
+      const fullBox = { x: 0, y: 0, w, h };
+
+      const motionStats = opts.immediate
+        ? { isMovingTooMuch: false, isBlurry: false, motionDelta: 0, sharpness: 100 }
+        : this.computeMotionAndSharpness(roiImgData, fullBox);
+
+      if (!opts.immediate && motionStats.isMovingTooMuch) {
+        return {
+          found: false,
+          status: 'MOVING',
+          motionStats,
+          reason: 'Camera moving too much — hold steady over numbers'
+        };
+      }
+
+      // Compute luminance, anti-moss stain-suppressed luminance, red mask, and green moss mask strictly inside ROI
+      const lum = new Int16Array(w * h);
+      const pureRed = new Uint8Array(w * h);
+      let centerGreenMoss = 0;
+      let centerPx = 0;
+      const cxMin = Math.floor(w * 0.08);
+      const cxMax = Math.ceil(w * 0.92);
+      const cyMin = Math.floor(h * 0.14);
+      const cyMax = Math.ceil(h * 0.86);
+
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          const p = i * 4;
+          const r = data[p], g = data[p + 1], b = data[p + 2];
+          const l = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+          lum[i] = l;
+
+          const rg = r - g;
+          const gb = g - b;
+          if (rg > 20 && rg > gb * 1.1 && r > 78 && l > 35 && l < 210) {
+            pureRed[i] = 1;
+          }
+          if (x >= cxMin && x < cxMax && y >= cyMin && y < cyMax) {
+            centerPx++;
+            if (g > 60 && g > r * 1.18 && g > b * 1.20 && (g - Math.max(r, b)) > 16) {
+              centerGreenMoss++;
+            }
+          }
+        }
+      }
+
+      const greenMossRatio = centerPx > 0 ? centerGreenMoss / centerPx : 0;
+      if (greenMossRatio > 0.44) {
+        this.trackedWindow = null;
+        return {
+          found: true,
+          mossObstructed: true,
+          type: 'MOSS_OBSTRUCTED',
+          status: 'UNREADABLE',
+          motionStats,
+          greenMossRatio: Number(greenMossRatio.toFixed(2)),
+          reason: 'Heavy moss ("lumot") obstructing number display — cannot read reliably'
+        };
+      }
+
+      // Blur check after obstruction check (note: uniform blank surfaces also have low sharpness -> caught below)
+      let lumMin = 255, lumMax = 0;
+      for (let i = 0; i < lum.length; i += 3) {
+        if (lum[i] < lumMin) lumMin = lum[i];
+        if (lum[i] > lumMax) lumMax = lum[i];
+      }
+      if ((lumMax - lumMin) < 34) {
+        return {
+          found: false,
+          status: 'NO_REGISTER_IN_GUIDE',
+          motionStats,
+          reason: 'No number window inside guide — point frame at the meter digits'
+        };
+      }
+      if (!opts.immediate && motionStats.isBlurry) {
+        return {
+          found: false,
+          status: 'BLURRY',
+          motionStats,
+          reason: 'Numbers blurry — hold steady or move slightly back'
+        };
+      }
+
+      // Row activity profile inside central interior [6%..94%] to locate odometer digit band inside guide
+      const xIn1 = Math.floor(w * 0.06);
+      const xIn2 = Math.ceil(w * 0.94);
+      const rowScore = new Float32Array(h);
+      for (let y = 2; y < h - 2; y++) {
+        let edges = 0;
+        let rMinL = 255, rMaxL = 0;
+        for (let x = xIn1 + 2; x < xIn2 - 2; x++) {
+          const l = lum[y * w + x];
+          if (l < rMinL) rMinL = l;
+          if (l > rMaxL) rMaxL = l;
+          if (Math.abs(l - lum[y * w + x - 2]) > 22) edges++;
+        }
+        const spread = rMaxL - rMinL;
+        if (spread >= 36 && edges >= 8) {
+          rowScore[y] = edges + spread * 0.15;
+        }
+      }
+
+      // Find strongest contiguous vertical band of digit rows inside ROI
+      let bestBand = null;
+      let curStart = -1;
+      let curSum = 0;
+      for (let y = 2; y < h - 2; y++) {
+        if (rowScore[y] > 0) {
+          if (curStart === -1) curStart = y;
+          curSum += rowScore[y];
+        } else if (curStart !== -1) {
+          const bh = y - curStart;
+          if (bh >= Math.max(10, Math.round(h * 0.16)) && (!bestBand || curSum > bestBand.sum)) {
+            bestBand = { y1: curStart, y2: y - 1, sum: curSum };
+          }
+          curStart = -1;
+          curSum = 0;
+        }
+      }
+      if (curStart !== -1) {
+        const bh = (h - 2) - curStart;
+        if (bh >= Math.max(10, Math.round(h * 0.16)) && (!bestBand || curSum > bestBand.sum)) {
+          bestBand = { y1: curStart, y2: h - 3, sum: curSum };
+        }
+      }
+
+      if (!bestBand) {
+        return {
+          found: false,
+          status: 'NO_REGISTER_IN_GUIDE',
+          motionStats,
+          reason: 'Align the rectangular number display inside the green frame'
+        };
+      }
+
+      const regY1 = bestBand.y1;
+      const regY2 = bestBand.y2;
+      const regH = regY2 - regY1 + 1;
+
+      // Reject clipped top/bottom bands that are cut off by guide boundary
+      if ((regY1 <= 2 || regY2 >= h - 3) && regH < Math.round(h * 0.35)) {
+        return {
+          found: false,
+          status: 'OUTSIDE_GUIDE',
+          motionStats,
+          reason: 'Numbers clipped at top/bottom edge — center the number display'
+        };
+      }
+
+      // Check left/right border clipping using polarity-agnostic digit stroke transitions inside band
+      const colActive = new Uint8Array(w);
+      const yChk1 = regY1 + Math.floor(regH * 0.16);
+      const yChk2 = regY2 - Math.floor(regH * 0.14);
+
+      for (let x = 2; x < w - 2; x++) {
+        let strokeEdges = 0;
+        let minCol = 255, maxCol = 0;
+        for (let y = yChk1; y <= yChk2; y++) {
+          const l = lum[y * w + x];
+          if (l < minCol) minCol = l;
+          if (l > maxCol) maxCol = l;
+          if (Math.abs(l - lum[(y - 2) * w + x]) > 24 || Math.abs(l - lum[y * w + (x - 2)]) > 24) {
+            strokeEdges++;
+          }
+        }
+        if ((maxCol - minCol) >= 34 && strokeEdges >= 2) {
+          colActive[x] = 1;
+        }
+      }
+
+      // Segment horizontal digit-like blobs across the entire ROI width to check alignment
+      const blobs = [];
+      let inB = false, bStart = 0;
+      for (let x = 2; x < w - 2; x++) {
+        if (colActive[x]) {
+          if (!inB) { inB = true; bStart = x; }
+        } else if (inB) {
+          const bwBlob = x - bStart;
+          if (bwBlob >= 2 && bwBlob <= Math.max(28, Math.round(regH * 1.1))) {
+            blobs.push({ x1: bStart, x2: x - 1 });
+          }
+          inB = false;
+        }
+      }
+      if (inB) {
+        const bwBlob = (w - 2) - bStart;
+        if (bwBlob >= 2 && bwBlob <= Math.max(28, Math.round(regH * 1.1))) {
+          blobs.push({ x1: bStart, x2: w - 3 });
+        }
+      }
+
+      // Check if digits spill off the left/right edges of the guide (outside guide!)
+      const edgeLeftHits = colActive.slice(2, Math.max(4, Math.round(w * 0.035))).reduce((a, v) => a + v, 0);
+      const edgeRightHits = colActive.slice(Math.min(w - 4, Math.round(w * 0.965)), w - 2).reduce((a, v) => a + v, 0);
+      const interiorBlobs = blobs.filter(b => b.x1 >= Math.round(w * 0.035) && b.x2 <= Math.round(w * 0.965));
+
+      if ((edgeLeftHits >= 3 || edgeRightHits >= 3) && interiorBlobs.length < 4) {
+        return {
+          found: false,
+          status: 'OUTSIDE_GUIDE',
+          motionStats,
+          reason: 'Digits cut off at guide edge — center the entire number window inside frame'
+        };
+      }
+
+      if (interiorBlobs.length < 3) {
+        return {
+          found: false,
+          status: 'NO_REGISTER_IN_GUIDE',
+          motionStats,
+          reason: 'Number display not detected inside guide — aim at consumption numbers'
+        };
+      }
+
+      // Compute tight register bounding box around all interior digit blobs
+      const regX1 = Math.max(4, interiorBlobs[0].x1 - Math.max(4, Math.round(regH * 0.14)));
+      const regX2 = Math.min(w - 4, interiorBlobs[interiorBlobs.length - 1].x2 + Math.max(4, Math.round(regH * 0.14)));
+      const regW = Math.max(24, regX2 - regX1 + 1);
+
+      if (regW < regH * 2.15 || ((edgeLeftHits >= 3 || edgeRightHits >= 3) && regW < regH * 3.1)) {
+        return {
+          found: false,
+          status: 'OUTSIDE_GUIDE',
+          motionStats,
+          reason: 'Register appears clipped or incomplete — center all number drums inside the guide'
+        };
+      }
+
+      // Detect red fractional / red-digit sub-zone inside the right portion of [regX1..regX2]
+      let redCols = [];
+      for (let x = Math.max(regX1, regX1 + Math.floor(regW * 0.42)); x <= regX2; x++) {
+        let rc = 0;
+        for (let y = regY1; y <= regY2; y++) {
+          if (pureRed[y * w + x]) rc++;
+        }
+        if (rc >= Math.max(3, Math.floor(regH * 0.25))) redCols.push(x);
+      }
+
+      let redLitersBox = null;
+      if (redCols.length >= Math.max(6, Math.round(regH * 0.35))) {
+        const rStart = redCols[0];
+        const rEnd = redCols[redCols.length - 1];
+        if ((rEnd - rStart + 1) >= Math.max(6, Math.round(regH * 0.35))) {
+          redLitersBox = {
+            x: rStart,
+            y: regY1,
+            w: rEnd - rStart + 1,
+            h: regH
+          };
+        }
+      }
+
+      // Classify BLACK_ON_WHITE vs WHITE_ON_BLACK strictly inside the non-red drum window (no faceplate bias!)
+      const blackEndX = redLitersBox ? Math.max(regX1 + 16, redLitersBox.x - 2) : regX2;
+      const bandSample = [];
+      for (let y = regY1 + Math.floor(regH * 0.18); y <= regY2 - Math.floor(regH * 0.14); y++) {
+        for (let x = regX1; x <= blackEndX; x += 2) {
+          bandSample.push(lum[y * w + x]);
+        }
+      }
+      bandSample.sort((a, z) => a - z);
+      const bp10 = bandSample.length ? bandSample[Math.floor(bandSample.length * 0.10)] : 20;
+      const bp50 = bandSample.length ? bandSample[Math.floor(bandSample.length * 0.50)] : 120;
+      const bp90 = bandSample.length ? bandSample[Math.floor(bandSample.length * 0.90)] : 240;
+      if ((bp90 - bp10) < 38) {
+        return {
+          found: false,
+          status: 'NO_REGISTER_IN_GUIDE',
+          motionStats,
+          reason: 'Low contrast inside guide — align numbers cleanly inside frame'
+        };
+      }
+      const relP50 = (bp50 - bp10) / Math.max(20, bp90 - bp10);
+      const polarity = (opts.polarity && opts.polarity !== 'AUTO')
+        ? opts.polarity
+        : (relP50 >= 0.45 ? 'BLACK_ON_WHITE' : 'WHITE_ON_BLACK');
+
+      // Estimate tilt angle inside ROI for perspective deskewing
+      const tiltDeg = this.estimateTiltAngle(lum, w, h);
+
+      // Stabilize box coordinates conservatively across consecutive frames ONLY within ROI (zero background jumps)
+      let finalX = regX1, finalY = regY1, finalW = regW, finalH = regH;
+      if (this.trackedWindow && !opts.immediate) {
+        const dist = Math.hypot((regX1 + regW / 2) - (this.trackedWindow.x + this.trackedWindow.w / 2),
+                                (regY1 + regH / 2) - (this.trackedWindow.y + this.trackedWindow.h / 2));
+        if (dist <= 28) {
+          finalX = Math.round(this.trackedWindow.x * 0.65 + regX1 * 0.35);
+          finalY = Math.round(this.trackedWindow.y * 0.65 + regY1 * 0.35);
+          finalW = Math.round(this.trackedWindow.w * 0.65 + regW * 0.35);
+          finalH = Math.round(this.trackedWindow.h * 0.65 + regH * 0.35);
+        }
+      }
+
+      const detected = {
+        found: true,
+        roiLocked: true,
+        status: 'ALIGNED',
+        trackingState: 'READING DIGITS',
+        type: opts.profileId && opts.profileId !== 'AUTO_GUIDE_REGISTER'
+          ? opts.profileId
+          : (polarity === 'WHITE_ON_BLACK' ? 'ITRON_WHITE_ON_BLACK' : 'LINFLOW_BLACK_ON_WHITE'),
+        polarity,
+        x: finalX,
+        y: finalY,
+        w: finalW,
+        h: finalH,
+        redLitersBox,
+        tiltDeg,
+        hasPartialMoss: greenMossRatio > 0.06,
+        greenMossRatio: Number(greenMossRatio.toFixed(2)),
+        blobCount: interiorBlobs.length,
+        motionStats
+      };
+
+      this.trackedWindow = { x: finalX, y: finalY, w: finalW, h: finalH };
+      this.missedFrames = 0;
+      return detected;
+    }
   }
 
   if (typeof window !== 'undefined') window.MeterWindowDetector = MeterWindowDetector;

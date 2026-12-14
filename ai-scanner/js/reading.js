@@ -100,7 +100,9 @@ class ReadingModule {
       readerName,
       notes,
       isRolloverOverride,
-      photoDataUrl
+      photoDataUrl,
+      imageId,
+      aiMetadata
     } = formData;
 
     const prev = Number(previousReading);
@@ -122,10 +124,23 @@ class ReadingModule {
       notes: notes || '',
       isRolloverOverride: Boolean(isRolloverOverride),
       photoUrl: photoDataUrl || null,
+      imageId: imageId || null,
+      aiMetadata: aiMetadata || null,
       status: 'Recorded'
     };
 
     await window.db.put('readings', readingRecord);
+
+    // Link saved original Blob image in `meterImages` store to this finalized reading
+    if (imageId && typeof window.db.get === 'function') {
+      try {
+        const imgRec = await window.db.get('meterImages', imageId);
+        if (imgRec) {
+          imgRec.readingId = readingId;
+          await window.db.put('meterImages', imgRec);
+        }
+      } catch (_) {}
+    }
 
     // Automatically generate Bill record linked to this reading
     const consumer = await window.db.get('consumers', consumerId);

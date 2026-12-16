@@ -1265,6 +1265,8 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 130px;
 }
 
 .c-header,
@@ -3017,13 +3019,11 @@ button[disabled].btn-disabled-safety {
 .bill-card,
 .blueprint-card {
   position: relative;
-  background: rgba(17, 23, 36, 0.9);
+  background: rgba(17, 23, 36, 0.94);
   border: 1px solid var(--blueprint-line) !important;
   border-radius: var(--radius-sm);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.22s var(--spring-interruptible);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color 0.18s ease, transform 0.2s var(--spring-interruptible);
 }
 
 /* Precision Corner Drafting Ticks */
@@ -3473,7 +3473,7 @@ button[disabled].btn-disabled-safety {
   align-items: flex-end;
   justify-content: center;
   padding-bottom: 4px;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 0.16s ease;
 }
 .ai-register-guide-box.is-aligned {
   border-color: #22C55E;

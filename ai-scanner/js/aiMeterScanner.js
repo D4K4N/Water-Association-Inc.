@@ -355,17 +355,28 @@ class OfflineAIMeterScanner {
       torchBtn.disabled = !res.torchSupported;
     }
 
-    if (this.analysisInterval) clearInterval(this.analysisInterval);
-    this.analysisInterval = setInterval(() => {
-      if (this.isOpen && !this.simulationMode) {
-        this.performAIScan(false);
-      }
-    }, 220);
+    if (this.analysisInterval) {
+      clearTimeout(this.analysisInterval);
+      this.analysisInterval = null;
+    }
+    const scheduleNextScan = () => {
+      if (!this.isOpen) return;
+      this.analysisInterval = setTimeout(async () => {
+        if (!this.isOpen) return;
+        if (!this.simulationMode && !this.manualOverrideActive) {
+          await this.performAIScan(false);
+        }
+        if (this.isOpen) {
+          requestAnimationFrame(scheduleNextScan);
+        }
+      }, 240);
+    };
+    scheduleNextScan();
   }
 
   stopCameraStream() {
     if (this.analysisInterval) {
-      clearInterval(this.analysisInterval);
+      clearTimeout(this.analysisInterval);
       this.analysisInterval = null;
     }
     if (this.camera) this.camera.stop();

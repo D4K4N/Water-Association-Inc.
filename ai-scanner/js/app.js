@@ -25,6 +25,17 @@ class WaterBillingApp {
     this.cachedBills = [];
     this.cachedRoutes = [];
     this.cachedSettings = {};
+    this._consumerById = new Map();
+    this._meterByConsumerId = new Map();
+    this._metersByClusterId = new Map();
+    this._billsByConsumerId = new Map();
+    this._dataVersion = 0;
+    this._initialAuditDone = false;
+    this._dirtyConsumerList = true;
+    this._dirtyBillingList = true;
+    this._dirtyMapPins = true;
+    this._lastQuickSelectKey = '';
+    this._debounceTimers = new Map();
 
     // Geolocation & Route Recording State (Phase 2, Section 7)
     this.gpsWatchId = null;
@@ -180,236 +191,334 @@ class WaterBillingApp {
     return cleaned;
   }
 
-  async refreshDataCache() {
-    await window.db.getZones();
-    this.cachedConsumers = await window.db.getAll('consumers');
-    this.cachedMeters = await window.db.getAll('meters');
-    this.cachedClusters = await window.db.getAll('clusters');
-    this.cachedBills = await window.db.getAll('bills');
-    this.cachedRoutes = await window.db.getRoutes();
+  _debounce(key, fn, delayMs = 110) {
+    if (!this._debounceTimers) this._debounceTimers = new Map();
+    const prev = this._debounceTimers.get(key);
+    if (prev) clearTimeout(prev);
+    this._debounceTimers.set(key, setTimeout(() => {
+      this._debounceTimers.delete(key);
+      fn();
+    }, delayMs));
+  }
 
+  _rebuildLookupIndexes() {
+    this._consumerById = new Map();
+    this._meterByConsumerId = new Map();
+    this._metersByClusterId = new Map();
+    this._billsByConsumerId = new Map();
+
+    for (const c of (this.cachedConsumers || [])) {
+      this._consumerById.set(c.id, c);
+    }
+    for (const m of (this.cachedMeters || [])) {
+      if (m.consumerId && !this._meterByConsumerId.has(m.consumerId)) {
+        this._meterByConsumerId.set(m.consumerId, m);
+      }
+      if (m.clusterId) {
+        let arr = this._metersByClusterId.get(m.clusterId);
+        if (!arr) {
+          arr = [];
+          this._metersByClusterId.set(m.clusterId, arr);
+        }
+        arr.push(m);
+      }
+    }
+    for (const b of (this.cachedBills || [])) {
+      if (!b.consumerId) continue;
+      let arr = this._billsByConsumerId.get(b.consumerId);
+      if (!arr) {
+        arr = [];
+        this._billsByConsumerId.set(b.consumerId, arr);
+      }
+      arr.push(b);
+    }
+    this._dataVersion = (this._dataVersion || 0) + 1;
+    this._dirtyConsumerList = true;
+    this._dirtyBillingList = true;
+    this._dirtyMapPins = true;
+  }
+
+  _renderPaginatedCards(listEl, items, buildHtmlFn, emptyHtml, pageSize = 60) {
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    if (!items || items.length === 0) {
+      listEl.innerHTML = emptyHtml;
+      return;
+    }
+
+    let renderedCount = 0;
+    const renderNextBatch = () => {
+      const existingBtn = listEl.querySelector('.paginated-load-more-wrap');
+      if (existingBtn) existingBtn.remove();
+
+      const slice = items.slice(renderedCount, renderedCount + pageSize);
+      if (slice.length === 0) return;
+
+      const htmlChunks = new Array(slice.length);
+      for (let i = 0; i < slice.length; i++) {
+        htmlChunks[i] = buildHtmlFn(slice[i]);
+      }
+      renderedCount += slice.length;
+
+      const remaining = items.length - renderedCount;
+      const moreHtml = remaining > 0
+        ? `<div class="paginated-load-more-wrap" style="padding:8px 0;text-align:center;">
+            <button type="button" class="btn btn-sm btn-outline btn-load-more-cards" style="width:100%;font-size:11.5px;">
+              Show ${Math.min(pageSize, remaining)} more (${remaining} remaining of ${items.length})
+            </button>
+          </div>`
+        : '';
+
+      listEl.insertAdjacentHTML('beforeend', htmlChunks.join('') + moreHtml);
+
+      if (remaining > 0) {
+        const btn = listEl.querySelector('.btn-load-more-cards');
+        if (btn) btn.addEventListener('click', renderNextBatch);
+      }
+    };
+
+    renderNextBatch();
+  }
+
+  async refreshDataCache(opts = {}) {
+    const [, consumers, meters, clusters, bills, routes, settings] = await Promise.all([
+      window.db.getZones(),
+      window.db.getAll('consumers'),
+      window.db.getAll('meters'),
+      window.db.getAll('clusters'),
+      window.db.getAll('bills'),
+      window.db.getRoutes(),
+      window.db.getAll('settings')
+    ]);
+    this.cachedConsumers = consumers;
+    this.cachedMeters = meters;
+    this.cachedClusters = clusters;
+    this.cachedBills = bills;
+    this.cachedRoutes = routes;
+
+    const runFullAudit = Boolean(opts.forceAudit || !this._initialAuditDone);
     let dbUpdated = false;
 
-    // 1. Normalize legacy Zone names ("Zone 2 - San Francisco" -> "Zone 2") & Addresses across all records
-    for (const c of this.cachedConsumers) {
-      const cleanZ = this.cleanZoneString(c.zone);
-      const cleanA = this.cleanAddressString(c.address, cleanZ);
-      if (c.zone !== cleanZ || c.address !== cleanA) {
-        c.zone = cleanZ;
-        c.address = cleanA;
-        await window.db.put('consumers', c);
-        dbUpdated = true;
-      }
-    }
-    for (const m of this.cachedMeters) {
-      if (m.zone) {
-        const cleanZ = this.cleanZoneString(m.zone);
-        if (m.zone !== cleanZ) {
-          m.zone = cleanZ;
-          await window.db.put('meters', m);
+    if (runFullAudit) {
+      this._initialAuditDone = true;
+      // 1. Normalize legacy Zone names ("Zone 2 - San Francisco" -> "Zone 2") & Addresses across all records
+      for (const c of this.cachedConsumers) {
+        const cleanZ = this.cleanZoneString(c.zone);
+        const cleanA = this.cleanAddressString(c.address, cleanZ);
+        if (c.zone !== cleanZ || c.address !== cleanA) {
+          c.zone = cleanZ;
+          c.address = cleanA;
+          await window.db.put('consumers', c);
           dbUpdated = true;
         }
       }
-    }
-    for (const cl of this.cachedClusters) {
-      if (cl.zone) {
-        const cleanZ = this.cleanZoneString(cl.zone);
-        if (cl.zone !== cleanZ) {
-          cl.zone = cleanZ;
-          await window.db.put('clusters', cl);
+      for (const m of this.cachedMeters) {
+        if (m.zone) {
+          const cleanZ = this.cleanZoneString(m.zone);
+          if (m.zone !== cleanZ) {
+            m.zone = cleanZ;
+            await window.db.put('meters', m);
+            dbUpdated = true;
+          }
+        }
+      }
+      for (const cl of this.cachedClusters) {
+        if (cl.zone) {
+          const cleanZ = this.cleanZoneString(cl.zone);
+          if (cl.zone !== cleanZ) {
+            cl.zone = cleanZ;
+            await window.db.put('clusters', cl);
+            dbUpdated = true;
+          }
+        }
+      }
+
+      // 2. Automatically link & merge same-name consumers (e.g. Household pin "paula" + Water Meter pin "paula")
+      const byName = new Map();
+      for (const c of this.cachedConsumers) {
+        const key = (c.name || '').trim().toLowerCase();
+        if (!key) continue;
+        if (!byName.has(key)) byName.set(key, []);
+        byName.get(key).push(c);
+      }
+
+      const allReadings = await window.db.getAll('readings');
+      for (const [, group] of byName.entries()) {
+        if (group.length < 2) continue;
+        group.sort((a, b) => String(a.accountNo || '').localeCompare(String(b.accountNo || '')));
+        const primary = group[0];
+
+        for (let i = 1; i < group.length; i++) {
+          const dup = group[i];
+          const primaryHasHouse = Boolean(primary.householdLat && primary.householdLng);
+          const dupHasHouse = Boolean(dup.householdLat && dup.householdLng);
+          if (primaryHasHouse && dupHasHouse) {
+            const samePin = Math.abs(Number(primary.householdLat) - Number(dup.householdLat)) < 0.00001
+              && Math.abs(Number(primary.householdLng) - Number(dup.householdLng)) < 0.00001;
+            if (!samePin) continue;
+          }
+          if ((!primary.householdLat || !primary.householdLng) && dup.householdLat && dup.householdLng) {
+            primary.householdLat = dup.householdLat;
+            primary.householdLng = dup.householdLng;
+          }
+          if (dup.zone) {
+            primary.zone = this.cleanZoneString(dup.zone);
+            primary.address = this.cleanAddressString(dup.address, primary.zone);
+          }
+
+          const dupMeters = this.cachedMeters.filter(m => m.consumerId === dup.id);
+          for (const m of dupMeters) {
+            m.consumerId = primary.id;
+            m.ownerName = primary.name;
+            if (!m.zone) m.zone = primary.zone;
+            await window.db.put('meters', m);
+          }
+
+          const dupReadings = allReadings.filter(r => r.consumerId === dup.id);
+          for (const r of dupReadings) {
+            r.consumerId = primary.id;
+            await window.db.put('readings', r);
+          }
+          const dupBills = this.cachedBills.filter(b => b.consumerId === dup.id);
+          for (const b of dupBills) {
+            b.consumerId = primary.id;
+            await window.db.put('bills', b);
+          }
+
+          await window.db.delete('consumers', dup.id);
           dbUpdated = true;
         }
-      }
-    }
 
-    // 2. Automatically link & merge same-name consumers (e.g. Household pin "paula" + Water Meter pin "paula")
-    const byName = new Map();
-    for (const c of this.cachedConsumers) {
-      const key = (c.name || '').trim().toLowerCase();
-      if (!key) continue;
-      if (!byName.has(key)) byName.set(key, []);
-      byName.get(key).push(c);
-    }
-
-    const allReadings = await window.db.getAll('readings');
-    for (const [, group] of byName.entries()) {
-      if (group.length < 2) continue;
-      // Sort so earliest account (e.g. DWA-2026-003) is primary
-      group.sort((a, b) => String(a.accountNo || '').localeCompare(String(b.accountNo || '')));
-      const primary = group[0];
-
-      for (let i = 1; i < group.length; i++) {
-        const dup = group[i];
-        // Data safety: two records with the same name but different household pins are different
-        // households. Merging would discard one pinned location, so keep both untouched.
-        const primaryHasHouse = Boolean(primary.householdLat && primary.householdLng);
-        const dupHasHouse = Boolean(dup.householdLat && dup.householdLng);
-        if (primaryHasHouse && dupHasHouse) {
-          const samePin = Math.abs(Number(primary.householdLat) - Number(dup.householdLat)) < 0.00001
-            && Math.abs(Number(primary.householdLng) - Number(dup.householdLng)) < 0.00001;
-          if (!samePin) continue;
-        }
-        if ((!primary.householdLat || !primary.householdLng) && dup.householdLat && dup.householdLng) {
-          primary.householdLat = dup.householdLat;
-          primary.householdLng = dup.householdLng;
-        }
-        if (dup.zone) {
-          primary.zone = this.cleanZoneString(dup.zone);
-          primary.address = this.cleanAddressString(dup.address, primary.zone);
-        }
-
-        // Re-link any water meters from duplicate consumer to primary consumer
-        const dupMeters = this.cachedMeters.filter(m => m.consumerId === dup.id);
-        for (const m of dupMeters) {
-          m.consumerId = primary.id;
-          m.ownerName = primary.name;
-          if (!m.zone) m.zone = primary.zone;
-          await window.db.put('meters', m);
-        }
-
-        // Re-link any readings and bills
-        const dupReadings = allReadings.filter(r => r.consumerId === dup.id);
-        for (const r of dupReadings) {
-          r.consumerId = primary.id;
-          await window.db.put('readings', r);
-        }
-        const dupBills = this.cachedBills.filter(b => b.consumerId === dup.id);
-        for (const b of dupBills) {
-          b.consumerId = primary.id;
-          await window.db.put('bills', b);
-        }
-
-        await window.db.delete('consumers', dup.id);
-        dbUpdated = true;
+        await window.db.put('consumers', primary);
       }
 
-      await window.db.put('consumers', primary);
-    }
-
-    // Also link any meter whose ownerName matches a consumer's name if consumerId is missing or mismatched
-    const currentConsumers = dbUpdated ? await window.db.getAll('consumers') : this.cachedConsumers;
-    for (const m of this.cachedMeters) {
-      const linked = currentConsumers.find(c => c.id === m.consumerId);
-      if (!linked && m.ownerName) {
-        const matchByName = currentConsumers.find(
-          c => (c.name || '').trim().toLowerCase() === m.ownerName.trim().toLowerCase()
-        );
-        if (matchByName) {
-          m.consumerId = matchByName.id;
-          await window.db.put('meters', m);
-          dbUpdated = true;
+      const currentConsumers = dbUpdated ? await window.db.getAll('consumers') : this.cachedConsumers;
+      const currentConsumerById = new Map(currentConsumers.map(c => [c.id, c]));
+      const currentConsumerByName = new Map(currentConsumers.map(c => [(c.name || '').trim().toLowerCase(), c]));
+      for (const m of this.cachedMeters) {
+        if (!currentConsumerById.has(m.consumerId) && m.ownerName) {
+          const matchByName = currentConsumerByName.get(m.ownerName.trim().toLowerCase());
+          if (matchByName) {
+            m.consumerId = matchByName.id;
+            await window.db.put('meters', m);
+            dbUpdated = true;
+          }
         }
       }
-    }
 
-    // 3. Deduplicate multiple bills for the same consumer in the same billing period & heal arrears
-    const allBillsForAudit = await window.db.getAll('bills');
-    const billsByConsumerPeriod = new Map();
-    for (const b of allBillsForAudit) {
-      if (!b.consumerId || !b.billingPeriod) continue;
-      const key = `${b.consumerId}_${b.billingPeriod}`;
-      if (!billsByConsumerPeriod.has(key)) billsByConsumerPeriod.set(key, []);
-      billsByConsumerPeriod.get(key).push(b);
-    }
+      // 3. Deduplicate multiple bills for the same consumer in the same billing period & heal arrears
+      const allBillsForAudit = dbUpdated ? await window.db.getAll('bills') : this.cachedBills;
+      const billsByConsumerPeriod = new Map();
+      for (const b of allBillsForAudit) {
+        if (!b.consumerId || !b.billingPeriod) continue;
+        const key = `${b.consumerId}_${b.billingPeriod}`;
+        if (!billsByConsumerPeriod.has(key)) billsByConsumerPeriod.set(key, []);
+        billsByConsumerPeriod.get(key).push(b);
+      }
 
-    for (const [, periodGroup] of billsByConsumerPeriod.entries()) {
-      if (periodGroup.length > 1) {
-        periodGroup.sort((a, b) => new Date(b.createdAt || b.billDate || 0).getTime() - new Date(a.createdAt || a.billDate || 0).getTime());
-        for (let i = 1; i < periodGroup.length; i++) {
-          await window.db.delete('bills', periodGroup[i].id);
-          dbUpdated = true;
+      let deletedDupBills = false;
+      for (const [, periodGroup] of billsByConsumerPeriod.entries()) {
+        if (periodGroup.length > 1) {
+          periodGroup.sort((a, b) => new Date(b.createdAt || b.billDate || 0).getTime() - new Date(a.createdAt || a.billDate || 0).getTime());
+          for (let i = 1; i < periodGroup.length; i++) {
+            await window.db.delete('bills', periodGroup[i].id);
+            dbUpdated = true;
+            deletedDupBills = true;
+          }
         }
       }
-    }
 
-    const cleanedBills = await window.db.getAll('bills');
-    for (const b of cleanedBills) {
-      const cons = Number(b.consumption || 0);
-      let needsFix = false;
-
-      // Arrears strictly from prior billing periods (< b.billingPeriod)
-      const truePrior = cleanedBills.filter(ob => 
-        ob.consumerId === b.consumerId && 
-        ob.id !== b.id && 
-        ob.billingPeriod && 
-        ob.billingPeriod < b.billingPeriod && 
-        ob.paymentStatus !== 'PAID'
-      );
-      const trueArrears = truePrior.reduce((sum, ob) => sum + Math.max(0, (Number(ob.totalAmountDue) || 0) - (Number(ob.amountPaid) || 0)), 0);
-
-      if (Number(b.arrears || 0) !== trueArrears) {
-        b.arrears = trueArrears;
-        needsFix = true;
+      const cleanedBills = deletedDupBills ? await window.db.getAll('bills') : allBillsForAudit;
+      const auditBillsByConsumer = new Map();
+      for (const b of cleanedBills) {
+        if (!b.consumerId) continue;
+        if (!auditBillsByConsumer.has(b.consumerId)) auditBillsByConsumer.set(b.consumerId, []);
+        auditBillsByConsumer.get(b.consumerId).push(b);
       }
 
-      if (cons <= 0) {
-        if (b.currentBill !== 0 || b.minimumCharge !== 0) {
+      for (const b of cleanedBills) {
+        const cons = Number(b.consumption || 0);
+        let needsFix = false;
+        const consumerBills = auditBillsByConsumer.get(b.consumerId) || [];
+        let trueArrears = 0;
+        for (const ob of consumerBills) {
+          if (ob.id !== b.id && ob.billingPeriod && ob.billingPeriod < b.billingPeriod && ob.paymentStatus !== 'PAID') {
+            trueArrears += Math.max(0, (Number(ob.totalAmountDue) || 0) - (Number(ob.amountPaid) || 0));
+          }
+        }
+        if (Number(b.arrears || 0) !== trueArrears) {
+          b.arrears = trueArrears;
+          needsFix = true;
+        }
+        if (cons <= 0 && (b.currentBill !== 0 || b.minimumCharge !== 0)) {
           b.currentBill = 0.00;
           b.minimumCharge = 0.00;
           needsFix = true;
         }
+        const expectedTotal = Math.max(0, (Number(b.currentBill) || 0) + (Number(b.arrears) || 0));
+        if (Number(b.totalAmountDue) !== expectedTotal) {
+          b.totalAmountDue = expectedTotal;
+          needsFix = true;
+        }
+        if (needsFix) {
+          await window.db.put('bills', b);
+          dbUpdated = true;
+        }
       }
 
-      const expectedTotal = Math.max(0, (Number(b.currentBill) || 0) + (Number(b.arrears) || 0));
-      if (Number(b.totalAmountDue) !== expectedTotal) {
-        b.totalAmountDue = expectedTotal;
-        needsFix = true;
+      if (dbUpdated) {
+        const [refC, refM, refCl, refB] = await Promise.all([
+          window.db.getAll('consumers'),
+          window.db.getAll('meters'),
+          window.db.getAll('clusters'),
+          window.db.getAll('bills')
+        ]);
+        this.cachedConsumers = refC;
+        this.cachedMeters = refM;
+        this.cachedClusters = refCl;
+        this.cachedBills = refB;
       }
 
-      if (needsFix) {
-        await window.db.put('bills', b);
-        dbUpdated = true;
+      // 4. Purge only truly empty orphan consumers (O(N) via Set/Map lookups)
+      const activeMetersByCons = new Set();
+      for (const m of this.cachedMeters) {
+        if ((m.meterLat && m.meterLng) || m.isClustered) activeMetersByCons.add(m.consumerId);
+      }
+      const billsConsumerSet = new Set(this.cachedBills.map(b => b.consumerId));
+      const readingsConsumerSet = new Set(allReadings.map(r => r.consumerId));
+      const orphanedConsumers = this.cachedConsumers.filter(c => {
+        const hasHousePin = Boolean(c.householdLat && c.householdLng);
+        return !hasHousePin && !activeMetersByCons.has(c.id) && !billsConsumerSet.has(c.id) && !readingsConsumerSet.has(c.id);
+      });
+
+      if (orphanedConsumers.length > 0) {
+        for (const orphan of orphanedConsumers) {
+          await window.db.delete('consumers', orphan.id);
+          for (const m of this.cachedMeters.filter(m => m.consumerId === orphan.id)) {
+            await window.db.delete('meters', m.id);
+          }
+          for (const b of this.cachedBills.filter(b => b.consumerId === orphan.id)) {
+            await window.db.delete('bills', b.id);
+          }
+          for (const r of allReadings.filter(r => r.consumerId === orphan.id)) {
+            await window.db.delete('readings', r.id);
+          }
+          if (this.activeConsumer && this.activeConsumer.id === orphan.id) {
+            this.activeConsumer = null;
+            this.activeMeter = null;
+          }
+        }
+        const [refC, refM, refB] = await Promise.all([
+          window.db.getAll('consumers'),
+          window.db.getAll('meters'),
+          window.db.getAll('bills')
+        ]);
+        this.cachedConsumers = refC;
+        this.cachedMeters = refM;
+        this.cachedBills = refB;
       }
     }
 
-    if (dbUpdated) {
-      this.cachedConsumers = await window.db.getAll('consumers');
-      this.cachedMeters = await window.db.getAll('meters');
-      this.cachedClusters = await window.db.getAll('clusters');
-      this.cachedBills = await window.db.getAll('bills');
-    }
-
-    // 3. Data safety: never auto-delete clusters or water meters here. Imported backups may contain
-    // clusters without their own GPS (they fall back to member meter coordinates), and empty clusters
-    // are simply not drawn on the map (see syncPinsToMap).
-
-    // 4. Purge only truly empty orphan consumers (no house pin, no pinned/clustered meter at all,
-    // and no billing or reading history). Checks EVERY meter of the consumer, so a pinned meter is never removed.
-    const historyReadings = await window.db.getAll('readings');
-    const orphanedConsumers = this.cachedConsumers.filter(c => {
-      const hasHousePin = Boolean(c.householdLat && c.householdLng);
-      const hasMeterPin = this.cachedMeters.some(m => m.consumerId === c.id && ((m.meterLat && m.meterLng) || m.isClustered));
-      const hasHistory = this.cachedBills.some(b => b.consumerId === c.id) || historyReadings.some(r => r.consumerId === c.id);
-      return !hasHousePin && !hasMeterPin && !hasHistory;
-    });
-
-    if (orphanedConsumers.length > 0) {
-      const latestReadings = await window.db.getAll('readings');
-      for (const orphan of orphanedConsumers) {
-        await window.db.delete('consumers', orphan.id);
-        const orphanMeters = this.cachedMeters.filter(m => m.consumerId === orphan.id);
-        for (const m of orphanMeters) {
-          await window.db.delete('meters', m.id);
-        }
-        const orphanBills = this.cachedBills.filter(b => b.consumerId === orphan.id);
-        for (const b of orphanBills) {
-          await window.db.delete('bills', b.id);
-        }
-        const orphanReadings = latestReadings.filter(r => r.consumerId === orphan.id);
-        for (const r of orphanReadings) {
-          await window.db.delete('readings', r.id);
-        }
-        if (this.activeConsumer && this.activeConsumer.id === orphan.id) {
-          this.activeConsumer = null;
-          this.activeMeter = null;
-        }
-      }
-      this.cachedConsumers = await window.db.getAll('consumers');
-      this.cachedMeters = await window.db.getAll('meters');
-      this.cachedBills = await window.db.getAll('bills');
-    }
-
-    const settings = await window.db.getAll('settings');
     this.cachedSettings = {};
     settings.forEach(s => { this.cachedSettings[s.key] = s.value; });
 
@@ -435,6 +544,8 @@ class WaterBillingApp {
       this.activeBillingPeriod = this.cachedSettings.tariff.activeBillingPeriod;
       this.activeBillingCode = this.cachedSettings.tariff.activeBillingCode || '2026-10';
     }
+
+    this._rebuildLookupIndexes();
   }
 
   updateOnlineBadge() {
@@ -485,7 +596,16 @@ class WaterBillingApp {
       }
     }
 
+    if (viewId === 'view-billing') {
+      if (this._dirtyBillingList) {
+        requestAnimationFrame(() => this.renderBillingList());
+      }
+    }
+
     if (viewId === 'view-settings') {
+      if (this._dirtyConsumerList) {
+        requestAnimationFrame(() => this.renderConsumerList());
+      }
       this.renderSettingsZonesAndClusters();
       this.renderZoneExportCenter();
       this.refreshPinSecurityBadge();
@@ -493,15 +613,19 @@ class WaterBillingApp {
     }
 
     if (viewId === 'view-map') {
-      [50, 150, 300, 600, 1000].forEach(delay => {
-        setTimeout(() => {
-          if (this.mapEngine) {
-            this.mapEngine.resize();
-            this.syncPinsToMap();
-            this.syncRoutesToMap();
-          }
-        }, delay);
+      requestAnimationFrame(() => {
+        if (!this.mapEngine) return;
+        this.mapEngine.resize();
+        if (this._dirtyMapPins) {
+          this.syncPinsToMap();
+          this.syncRoutesToMap();
+        }
       });
+      setTimeout(() => {
+        if (this.mapEngine && this.activeView === 'view-map') {
+          this.mapEngine.resize();
+        }
+      }, 160);
     }
   }
 
@@ -645,12 +769,15 @@ class WaterBillingApp {
       }
     }
 
+    const consumerMap = this._consumerById || new Map((this.cachedConsumers || []).map(c => [c.id, c]));
+    const clusterMetersMap = this._metersByClusterId || new Map();
+
     // 2. Individual Water Meter Pins (plus fallback if a meter's cluster was deleted)
     const validClusterIds = new Set((this.cachedClusters || []).map(cl => cl.id));
     for (const m of this.cachedMeters) {
       const belongsToValidCluster = Boolean(m.isClustered && m.clusterId && validClusterIds.has(m.clusterId));
       if (!belongsToValidCluster && m.meterLat && m.meterLng) {
-        const consumer = this.cachedConsumers.find(c => c.id === m.consumerId);
+        const consumer = consumerMap.get(m.consumerId);
         const ownerDisplay = (consumer && consumer.name) ? consumer.name : (m.ownerName || m.meterNo);
         const isCutOff = (consumer && (consumer.status === 'Disconnected' || consumer.status === 'Cut-Off')) || m.status === 'Disconnected' || m.status === 'Cut-Off';
         pins.push({
@@ -679,7 +806,7 @@ class WaterBillingApp {
 
     // 3. Clustered / Grouped Water Meter Pins
     for (const cl of this.cachedClusters) {
-      const clusterMeters = this.cachedMeters.filter(m => m.clusterId === cl.id);
+      const clusterMeters = clusterMetersMap.get(cl.id) || this.cachedMeters.filter(m => m.clusterId === cl.id);
       if (clusterMeters.length === 0) continue;
       const firstMeterWithCoords = clusterMeters.find(m => m.meterLat && m.meterLng);
       const cLat = cl.lat || (firstMeterWithCoords ? firstMeterWithCoords.meterLat : null);
@@ -687,7 +814,7 @@ class WaterBillingApp {
 
       if (cLat && cLng) {
         const ownerNames = clusterMeters.map(m => {
-          const con = this.cachedConsumers.find(c => c.id === m.consumerId);
+          const con = consumerMap.get(m.consumerId);
           return (con && con.name) ? con.name : (m.ownerName || m.meterNo || 'Meter');
         }).filter(Boolean);
 
@@ -717,6 +844,7 @@ class WaterBillingApp {
       }
     }
 
+    this._dirtyMapPins = false;
     this.mapEngine.setPins(pins);
     this.renderMapZoneChips();
     this.updateMapTypeSegmentCounts();
@@ -1636,33 +1764,42 @@ class WaterBillingApp {
     if (!select) return;
 
     const q = (searchFilter || '').toLowerCase().trim();
+    const cacheKey = `${this._dataVersion || 0}|${q}`;
+    const meterMap = this._meterByConsumerId || new Map();
+
+    let filtered;
+    if (this._lastQuickSelectKey !== cacheKey) {
+      this._lastQuickSelectKey = cacheKey;
+      filtered = q
+        ? this.cachedConsumers.filter(c => {
+            const meter = meterMap.get(c.id);
+            return (c.name || '').toLowerCase().includes(q)
+              || (c.accountNo || '').toLowerCase().includes(q)
+              || (c.zone || '').toLowerCase().includes(q)
+              || (meter && (meter.meterNo || '').toLowerCase().includes(q));
+          })
+        : this.cachedConsumers;
+
+      const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const optsHtml = ['<option value="">-- Choose Consumer or Water Meter --</option>'];
+      for (let i = 0; i < filtered.length; i++) {
+        const c = filtered[i];
+        const meter = meterMap.get(c.id);
+        optsHtml.push(`<option value="${c.id}">${esc(c.name)} (${esc(c.accountNo)}) - Meter: ${esc(meter ? meter.meterNo : 'None')}</option>`);
+      }
+      select.innerHTML = optsHtml.join('');
+      this._lastQuickSelectFilteredIds = new Set(filtered.map(c => c.id));
+      this._lastQuickSelectFirstId = filtered.length === 1 ? filtered[0].id : null;
+    }
+
     const currentVal = select.value;
-    select.innerHTML = '<option value="">-- Choose Consumer or Water Meter --</option>';
-
-    const filtered = this.cachedConsumers.filter(c => {
-      if (!q) return true;
-      const meter = this.cachedMeters.find(m => m.consumerId === c.id);
-      const matchName = (c.name || '').toLowerCase().includes(q);
-      const matchAcct = (c.accountNo || '').toLowerCase().includes(q);
-      const matchZone = (c.zone || '').toLowerCase().includes(q);
-      const matchMeter = meter && (meter.meterNo || '').toLowerCase().includes(q);
-      return matchName || matchAcct || matchZone || matchMeter;
-    });
-
-    filtered.forEach(c => {
-      const meter = this.cachedMeters.find(m => m.consumerId === c.id);
-      const opt = document.createElement('option');
-      opt.value = c.id;
-      opt.textContent = `${c.name} (${c.accountNo}) - Meter: ${meter ? meter.meterNo : 'None'}`;
-      select.appendChild(opt);
-    });
-
-    if (this.activeConsumer && filtered.some(c => c.id === this.activeConsumer.id)) {
+    const validIds = this._lastQuickSelectFilteredIds || new Set();
+    if (this.activeConsumer && validIds.has(this.activeConsumer.id)) {
       select.value = this.activeConsumer.id;
-    } else if (currentVal && filtered.some(c => c.id === currentVal)) {
+    } else if (currentVal && validIds.has(currentVal)) {
       select.value = currentVal;
-    } else if (filtered.length === 1) {
-      select.value = filtered[0].id;
+    } else if (this._lastQuickSelectFirstId) {
+      select.value = this._lastQuickSelectFirstId;
     }
   }
 
@@ -4703,86 +4840,84 @@ class WaterBillingApp {
 
   // --- Rendering UI Lists ---
 
-  renderConsumerList(filterQuery = '') {
-    const list = document.getElementById('consumers-list-container');
-    if (!list) return;
-
-    const query = filterQuery.toLowerCase();
-    const filtered = this.cachedConsumers.filter(c => {
-      const matchName = c.name.toLowerCase().includes(query);
-      const matchAcct = c.accountNo.toLowerCase().includes(query);
-      const matchZone = c.zone.toLowerCase().includes(query);
-      return matchName || matchAcct || matchZone;
-    });
-
+  renderConsumerList(filterQuery = undefined) {
+    if (filterQuery !== undefined) this.consumerSearchQuery = filterQuery;
     const countBadge = document.getElementById('consumer-records-count-badge');
     if (countBadge) {
       countBadge.textContent = `${this.cachedConsumers.length} CONSUMERS`;
     }
 
-    list.innerHTML = '';
-    if (filtered.length === 0) {
-      list.innerHTML = '<div style="padding: 14px; text-align: center; color: var(--text-muted); font-size: 11.5px;">No consumers registered. Tap any spot on the Map to add water meters or consumers.</div>';
+    // Defer off-screen DOM rendering of 800+ consumer cards until Records view opens
+    if (this.activeView !== 'view-settings' && filterQuery === undefined) {
+      this._dirtyConsumerList = true;
       return;
     }
 
-    filtered.forEach(c => {
-      const meter = this.cachedMeters.find(m => m.consumerId === c.id);
-      const hasHousePin = Boolean(c.householdLat && c.householdLng);
-      const hasMeterPin = Boolean(meter && meter.meterLat && meter.meterLng);
+    const list = document.getElementById('consumers-list-container');
+    if (!list) return;
+    this._dirtyConsumerList = false;
 
-      const card = document.createElement('div');
-      card.className = 'consumer-card';
-      card.innerHTML = `
-        <div class="c-header">
-          <div>
-            <strong>${c.name}</strong>
-            <span class="acct-pill">${c.accountNo}</span>
+    const query = (this.consumerSearchQuery || '').toLowerCase().trim();
+    const meterMap = this._meterByConsumerId || new Map();
+    const filtered = query
+      ? this.cachedConsumers.filter(c => {
+          const meter = meterMap.get(c.id);
+          return (c.name || '').toLowerCase().includes(query)
+            || (c.accountNo || '').toLowerCase().includes(query)
+            || (c.zone || '').toLowerCase().includes(query)
+            || (meter && (meter.meterNo || '').toLowerCase().includes(query));
+        })
+      : this.cachedConsumers;
+
+    this._renderPaginatedCards(
+      list,
+      filtered,
+      (c) => {
+        const meter = meterMap.get(c.id);
+        const hasHousePin = Boolean(c.householdLat && c.householdLng);
+        const hasMeterPin = Boolean(meter && meter.meterLat && meter.meterLng);
+        return `<div class="consumer-card">
+          <div class="c-header">
+            <div>
+              <strong>${c.name}</strong>
+              <span class="acct-pill">${c.accountNo}</span>
+            </div>
+            <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
+              <span class="badge ${c.status === 'Active' ? 'badge-success' : 'badge-danger'}">${c.status || 'Active'}</span>
+              <button class="btn btn-xs btn-outline" onclick="window.app.openEditConsumerModal('${c.id}')" style="color: var(--primary-light); border-color: rgba(56,189,248,0.4); padding: 2px 6px;" title="Edit consumer name, meter, or zone">Edit</button>
+              <button class="btn btn-xs btn-outline" onclick="window.app.toggleConsumerCutoffStatus('${c.id}')" style="color: ${c.status === 'Disconnected' ? '#16A34A' : '#EA580C'}; border-color: ${c.status === 'Disconnected' ? 'rgba(22,163,74,0.4)' : 'rgba(234,88,12,0.4)'}; padding: 2px 6px;" title="Cut-off or Reconnect water service">${c.status === 'Disconnected' ? 'Reconnect' : 'Cut-off'}</button>
+              <button class="btn btn-xs btn-outline" onclick="window.app.deleteConsumerRecord('${c.id}')" style="color: #F87171; border-color: rgba(239,68,68,0.4); padding: 2px 6px;" title="Delete consumer record">Delete</button>
+            </div>
           </div>
-          <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
-            <span class="badge ${c.status === 'Active' ? 'badge-success' : 'badge-danger'}">${c.status || 'Active'}</span>
-            <button class="btn btn-xs btn-outline" onclick="window.app.openEditConsumerModal('${c.id}')" style="color: var(--primary-light); border-color: rgba(56,189,248,0.4); padding: 2px 6px;" title="Edit consumer name, meter, or zone">
-              Edit
+          <div class="c-body">
+            <div class="c-row"><span>Address:</span> <span>${c.address}</span></div>
+            <div class="c-row"><span>District:</span> <span>${c.zone}</span></div>
+            <div class="c-row">
+              <span>Water Meter:</span> 
+              <span>${meter ? meter.meterNo + (meter.isClustered ? ' (Clustered Manifold)' : ' (Individual Standpipe)') : '<em class="text-muted">Unassigned</em>'}</span>
+            </div>
+            <div class="pins-status-row">
+              <span class="pin-tag ${hasHousePin ? 'pinned' : 'unpinned'}">${hasHousePin ? 'House Pinned' : 'No House GPS'}</span>
+              <span class="pin-tag ${hasMeterPin ? 'pinned' : 'unpinned'}">${hasMeterPin ? 'Meter Pinned' : 'No Meter GPS'}</span>
+            </div>
+          </div>
+          <div class="c-actions">
+            <button class="btn btn-sm btn-outline" onclick="window.app.openConsumerHistoryModal('${c.id}')">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              Folder &amp; Bills
             </button>
-            <button class="btn btn-xs btn-outline" onclick="window.app.toggleConsumerCutoffStatus('${c.id}')" style="color: ${c.status === 'Disconnected' ? '#16A34A' : '#EA580C'}; border-color: ${c.status === 'Disconnected' ? 'rgba(22,163,74,0.4)' : 'rgba(234,88,12,0.4)'}; padding: 2px 6px;" title="Cut-off or Reconnect water service">
-              ${c.status === 'Disconnected' ? 'Reconnect' : 'Cut-off'}
+            <button class="btn btn-sm btn-outline" onclick="window.app.focusConsumerOnMap('${c.id}')">
+              ${window.AppIcons.mapPin('', 13)} View on Map
             </button>
-            <button class="btn btn-xs btn-outline" onclick="window.app.deleteConsumerRecord('${c.id}')" style="color: #F87171; border-color: rgba(239,68,68,0.4); padding: 2px 6px;" title="Delete consumer record">
-              Delete
+            <button class="btn btn-sm btn-primary" onclick="window.app.startReadingForConsumer('${c.id}')">
+              ${window.AppIcons.reading('', 13)} Read Meter
             </button>
           </div>
-        </div>
-        <div class="c-body">
-          <div class="c-row"><span>Address:</span> <span>${c.address}</span></div>
-          <div class="c-row"><span>District:</span> <span>${c.zone}</span></div>
-          <div class="c-row">
-            <span>Water Meter:</span> 
-            <span>${meter ? meter.meterNo + (meter.isClustered ? ' (Clustered Manifold)' : ' (Individual Standpipe)') : '<em class="text-muted">Unassigned</em>'}</span>
-          </div>
-          <div class="pins-status-row">
-            <span class="pin-tag ${hasHousePin ? 'pinned' : 'unpinned'}">
-              ${hasHousePin ? 'House Pinned' : 'No House GPS'}
-            </span>
-            <span class="pin-tag ${hasMeterPin ? 'pinned' : 'unpinned'}">
-              ${hasMeterPin ? 'Meter Pinned' : 'No Meter GPS'}
-            </span>
-          </div>
-        </div>
-        <div class="c-actions">
-          <button class="btn btn-sm btn-outline" onclick="window.app.openConsumerHistoryModal('${c.id}')">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            Folder &amp; Bills
-          </button>
-          <button class="btn btn-sm btn-outline" onclick="window.app.focusConsumerOnMap('${c.id}')">
-            ${window.AppIcons.mapPin('', 13)} View on Map
-          </button>
-          <button class="btn btn-sm btn-primary" onclick="window.app.startReadingForConsumer('${c.id}')">
-            ${window.AppIcons.reading('', 13)} Read Meter
-          </button>
-        </div>
-      `;
-      list.appendChild(card);
-    });
+        </div>`;
+      },
+      '<div style="padding: 14px; text-align: center; color: var(--text-muted); font-size: 11.5px;">No consumers registered. Tap any spot on the Map to add water meters or consumers.</div>',
+      60
+    );
   }
 
   focusConsumerOnMap(consumerId) {
@@ -4808,29 +4943,56 @@ class WaterBillingApp {
   }
 
   renderBillingList(filterStatus, searchQuery) {
-    const list = document.getElementById('billing-list-container');
-    if (!list) return;
-
     this.billingViewMode = this.billingViewMode || 'folders';
     if (filterStatus !== undefined) this.billingFilterStatus = filterStatus;
     if (searchQuery !== undefined) this.billingSearchQuery = searchQuery;
 
+    // Defer off-screen DOM rendering until Folders & Bills tab is active
+    if (this.activeView !== 'view-billing' && filterStatus === undefined && searchQuery === undefined) {
+      this._dirtyBillingList = true;
+      return;
+    }
+
+    const list = document.getElementById('billing-list-container');
+    if (!list) return;
+    this._dirtyBillingList = false;
+
     const status = (this.billingFilterStatus || 'all').toLowerCase();
     const q = (this.billingSearchQuery || '').toLowerCase().trim();
     const countBadge = document.getElementById('billing-folders-count-badge');
+    const meterMap = this._meterByConsumerId || new Map();
+    const billsByCons = this._billsByConsumerId || new Map();
+    const consumerMap = this._consumerById || new Map();
 
     // MODE 1: SEPARATED CONSUMER FOLDERS DASHBOARD (Default)
     if (this.billingViewMode === 'folders') {
-      const folderItems = this.cachedConsumers.map(c => {
-        const meter = this.cachedMeters.find(m => m.consumerId === c.id);
-        const cBills = (this.cachedBills || [])
-          .filter(b => b.consumerId === c.id)
-          .sort((a, b) => new Date(b.createdAt || b.billDate || 0) - new Date(a.createdAt || a.billDate || 0));
-        const totalConsumed = cBills.reduce((s, b) => s + (Number(b.consumption) || 0), 0);
-        const totalBilled = cBills.reduce((s, b) => s + (Number(b.totalAmountDue) || 0), 0);
-        const totalPaid = cBills.reduce((s, b) => s + (Number(b.amountPaid) || 0), 0);
+      const folderItems = [];
+      for (const c of this.cachedConsumers) {
+        const meter = meterMap.get(c.id);
+        if (q) {
+          const matchName = (c.name || '').toLowerCase().includes(q);
+          const matchAcct = (c.accountNo || '').toLowerCase().includes(q);
+          const matchZone = (c.zone || '').toLowerCase().includes(q);
+          const matchAddr = (c.address || '').toLowerCase().includes(q);
+          const matchMeter = meter && (meter.meterNo || '').toLowerCase().includes(q);
+          if (!matchName && !matchAcct && !matchZone && !matchAddr && !matchMeter) continue;
+        }
+        const rawBills = billsByCons.get(c.id) || [];
+        const cBills = rawBills.length > 1
+          ? [...rawBills].sort((a, b) => new Date(b.createdAt || b.billDate || 0) - new Date(a.createdAt || a.billDate || 0))
+          : rawBills;
+        let totalConsumed = 0, totalBilled = 0, totalPaid = 0;
+        for (let i = 0; i < cBills.length; i++) {
+          totalConsumed += Number(cBills[i].consumption) || 0;
+          totalBilled += Number(cBills[i].totalAmountDue) || 0;
+          totalPaid += Number(cBills[i].amountPaid) || 0;
+        }
         const balanceDue = Math.max(0, totalBilled - totalPaid);
-        return {
+        if (status === 'billed' && cBills.length === 0) continue;
+        if (status === 'unpaid' && balanceDue <= 0) continue;
+        if (status === 'paid' && !(cBills.length > 0 && balanceDue <= 0)) continue;
+
+        folderItems.push({
           consumer: c,
           meter,
           bills: cBills,
@@ -4839,25 +5001,9 @@ class WaterBillingApp {
           totalBilled,
           totalPaid,
           balanceDue
-        };
-      }).filter(item => {
-        const c = item.consumer;
-        const m = item.meter;
-        if (q) {
-          const matchName = (c.name || '').toLowerCase().includes(q);
-          const matchAcct = (c.accountNo || '').toLowerCase().includes(q);
-          const matchZone = (c.zone || '').toLowerCase().includes(q);
-          const matchAddr = (c.address || '').toLowerCase().includes(q);
-          const matchMeter = m && (m.meterNo || '').toLowerCase().includes(q);
-          if (!matchName && !matchAcct && !matchZone && !matchAddr && !matchMeter) return false;
-        }
-        if (status === 'billed') return item.bills.length > 0;
-        if (status === 'unpaid') return item.balanceDue > 0;
-        if (status === 'paid') return item.bills.length > 0 && item.balanceDue <= 0;
-        return true;
-      });
+        });
+      }
 
-      // Sort: consumers with bills first (most recent bill on top), then alphabetically by name
       folderItems.sort((a, b) => {
         if (a.bills.length > 0 && b.bills.length === 0) return -1;
         if (a.bills.length === 0 && b.bills.length > 0) return 1;
@@ -4873,197 +5019,149 @@ class WaterBillingApp {
         countBadge.textContent = `${folderItems.length} FOLDER${folderItems.length === 1 ? '' : 'S'}`;
       }
 
-      list.innerHTML = '';
-      if (folderItems.length === 0) {
-        list.innerHTML = `
-          <div style="padding: 24px 16px; text-align: center; color: var(--text-secondary); background: var(--surface); border: 1px dashed var(--border); border-radius: 12px; margin: 8px 0;">
-            <div style="margin-bottom: 6px; color: var(--primary-light);">
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            </div>
-            <strong style="color: var(--text-primary);">No matching consumer folder found${q ? ` for "${this.billingSearchQuery}"` : ''}.</strong>
-            <div style="font-size: 11.5px; margin-top: 4px; color: var(--text-muted);">Try another name, account number, or switch the filter above to "All Consumers".</div>
+      const emptyFolderHtml = `
+        <div style="padding: 24px 16px; text-align: center; color: var(--text-secondary); background: var(--surface); border: 1px dashed var(--border); border-radius: 12px; margin: 8px 0;">
+          <div style="margin-bottom: 6px; color: var(--primary-light);">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           </div>
-        `;
-        return;
-      }
+          <strong style="color: var(--text-primary);">No matching consumer folder found${q ? ` for "${this.billingSearchQuery}"` : ''}.</strong>
+          <div style="font-size: 11.5px; margin-top: 4px; color: var(--text-muted);">Try another name, account number, or switch the filter above to "All Consumers".</div>
+        </div>
+      `;
 
-      folderItems.forEach(item => {
-        const c = item.consumer;
-        const m = item.meter;
-        const bCount = item.bills.length;
-        const hasUnpaid = item.balanceDue > 0;
-        const latest = item.latestBill;
-
-        let badgeHtml = `<span class="badge" style="background:var(--surface-alt); color:var(--text-secondary); border:1px solid var(--border);">0 Bills</span>`;
-        if (bCount > 0) {
-          badgeHtml = hasUnpaid
-            ? `<span class="badge badge-danger">${bCount} Bill${bCount === 1 ? '' : 's'} • Unpaid</span>`
-            : `<span class="badge badge-success">${bCount} Bill${bCount === 1 ? '' : 's'} • Settled</span>`;
-        }
-
-        const card = document.createElement('div');
-        card.className = 'bill-card';
-        card.innerHTML = `
-          <div class="b-header" style="cursor: pointer;" onclick="window.app.openConsumerHistoryModal('${c.id}', this.closest('.bill-card'))">
-            <div style="flex: 1; min-width: 0;">
-              <strong style="font-size: 13.5px; font-weight: 600; color: var(--text-primary); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${c.name}</strong>
-              <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 3px;">
-                <span class="acct-pill" style="margin-left: 0;">${c.accountNo}</span>
-                <span class="blueprint-tag">${c.zone || 'Dicklum'}</span>
-                <span class="blueprint-tag" style="color: var(--text-muted); border-color: var(--border);">Mtr: ${m ? m.meterNo : 'N/A'}</span>
-              </div>
-            </div>
-            <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0;">
-              ${badgeHtml}
-              ${hasUnpaid ? `<span style="font-size: 11px; font-weight: 700; color: var(--danger-text); font-variant-numeric: tabular-nums;">Due: PHP ${item.balanceDue.toFixed(2)}</span>` : `<span style="font-size: 10px; color: var(--text-muted);">Settled</span>`}
-            </div>
-          </div>
-
-          <!-- Progressive Disclosure Toggle Trigger -->
-          <div style="padding: 0 10px 8px 10px;">
-            <button type="button" class="btn btn-xs btn-outline btn-toggle-details" onclick="event.stopPropagation(); this.closest('.bill-card').classList.toggle('details-expanded');" style="width: 100%; height: 26px; font-size: 10.5px; display: flex; align-items: center; justify-content: center; gap: 5px; border-color: rgba(56, 189, 248, 0.2); background: rgba(15, 20, 31, 0.5);">
-              <span>Show Details &amp; Metrics</span>
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
-            </button>
-          </div>
-
-          <!-- Progressively Disclosed Drawer -->
-          <div class="card-details-drawer">
-            <div class="b-body" style="cursor: pointer; padding: 0 10px;" onclick="window.app.openConsumerHistoryModal('${c.id}', this.closest('.bill-card'))">
-              <div class="b-readings-grid" style="grid-template-columns: repeat(4, 1fr);">
-                <div class="r-cell">
-                  <span class="lbl">Saved Bills</span>
-                  <span class="val">${bCount}</span>
-                </div>
-                <div class="r-cell">
-                  <span class="lbl">Consumed</span>
-                  <span class="val" style="color: var(--primary-light);">${item.totalConsumed.toLocaleString()} m³</span>
-                </div>
-                <div class="r-cell">
-                  <span class="lbl">Total Paid</span>
-                  <span class="val" style="color: var(--success-text);">PHP ${item.totalPaid.toFixed(2)}</span>
-                </div>
-                <div class="r-cell ${hasUnpaid ? 'highlight' : ''}">
-                  <span class="lbl">Balance Due</span>
-                  <span class="val" style="color: ${hasUnpaid ? 'var(--danger-text)' : 'var(--text-primary)'};">PHP ${item.balanceDue.toFixed(2)}</span>
+      this._renderPaginatedCards(
+        list,
+        folderItems,
+        (item) => {
+          const c = item.consumer;
+          const m = item.meter;
+          const bCount = item.bills.length;
+          const hasUnpaid = item.balanceDue > 0;
+          const latest = item.latestBill;
+          let badgeHtml = `<span class="badge" style="background:var(--surface-alt); color:var(--text-secondary); border:1px solid var(--border);">0 Bills</span>`;
+          if (bCount > 0) {
+            badgeHtml = hasUnpaid
+              ? `<span class="badge badge-danger">${bCount} Bill${bCount === 1 ? '' : 's'} • Unpaid</span>`
+              : `<span class="badge badge-success">${bCount} Bill${bCount === 1 ? '' : 's'} • Settled</span>`;
+          }
+          return `<div class="bill-card">
+            <div class="b-header" style="cursor: pointer;" onclick="window.app.openConsumerHistoryModal('${c.id}', this.closest('.bill-card'))">
+              <div style="flex: 1; min-width: 0;">
+                <strong style="font-size: 13.5px; font-weight: 600; color: var(--text-primary); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${c.name}</strong>
+                <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 3px;">
+                  <span class="acct-pill" style="margin-left: 0;">${c.accountNo}</span>
+                  <span class="blueprint-tag">${c.zone || 'Dicklum'}</span>
+                  <span class="blueprint-tag" style="color: var(--text-muted); border-color: var(--border);">Mtr: ${m ? m.meterNo : 'N/A'}</span>
                 </div>
               </div>
-
-              ${latest ? `
-                <div style="margin-top: 6px; padding: 6px 8px; background: var(--surface-alt); border: 1px solid var(--border); color: var(--text-secondary); border-radius: 6px; font-size: 11px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px; font-variant-numeric: tabular-nums;">
-                  <span><strong style="color: var(--text-primary); font-weight: 600;">Latest Bill:</strong> ${latest.billingPeriod} (${Number(latest.previousReading || 0).toLocaleString()} → ${Number(latest.currentReading || 0).toLocaleString()} m³ = <strong style="color: var(--primary-light); font-weight: 600;">${Number(latest.consumption || 0)} m³</strong>)</span>
-                  <strong style="color: var(--primary-light); font-weight: 600;">PHP ${Number(latest.totalAmountDue || 0).toFixed(2)} (${latest.paymentStatus})</strong>
+              <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0;">
+                ${badgeHtml}
+                ${hasUnpaid ? `<span style="font-size: 11px; font-weight: 700; color: var(--danger-text); font-variant-numeric: tabular-nums;">Due: PHP ${item.balanceDue.toFixed(2)}</span>` : `<span style="font-size: 10px; color: var(--text-muted);">Settled</span>`}
+              </div>
+            </div>
+            <div style="padding: 0 10px 8px 10px;">
+              <button type="button" class="btn btn-xs btn-outline btn-toggle-details" onclick="event.stopPropagation(); this.closest('.bill-card').classList.toggle('details-expanded');" style="width: 100%; height: 26px; font-size: 10.5px; display: flex; align-items: center; justify-content: center; gap: 5px; border-color: rgba(56, 189, 248, 0.2); background: rgba(15, 20, 31, 0.5);">
+                <span>Show Details &amp; Metrics</span>
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+            </div>
+            <div class="card-details-drawer">
+              <div class="b-body" style="cursor: pointer; padding: 0 10px;" onclick="window.app.openConsumerHistoryModal('${c.id}', this.closest('.bill-card'))">
+                <div class="b-readings-grid" style="grid-template-columns: repeat(4, 1fr);">
+                  <div class="r-cell"><span class="lbl">Saved Bills</span><span class="val">${bCount}</span></div>
+                  <div class="r-cell"><span class="lbl">Consumed</span><span class="val" style="color: var(--primary-light);">${item.totalConsumed.toLocaleString()} m³</span></div>
+                  <div class="r-cell"><span class="lbl">Total Paid</span><span class="val" style="color: var(--success-text);">PHP ${item.totalPaid.toFixed(2)}</span></div>
+                  <div class="r-cell ${hasUnpaid ? 'highlight' : ''}"><span class="lbl">Balance Due</span><span class="val" style="color: ${hasUnpaid ? 'var(--danger-text)' : 'var(--text-primary)'};">PHP ${item.balanceDue.toFixed(2)}</span></div>
                 </div>
-              ` : ''}
+                ${latest ? `
+                  <div style="margin-top: 6px; padding: 6px 8px; background: var(--surface-alt); border: 1px solid var(--border); color: var(--text-secondary); border-radius: 6px; font-size: 11px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px; font-variant-numeric: tabular-nums;">
+                    <span><strong style="color: var(--text-primary); font-weight: 600;">Latest Bill:</strong> ${latest.billingPeriod} (${Number(latest.previousReading || 0).toLocaleString()} → ${Number(latest.currentReading || 0).toLocaleString()} m³ = <strong style="color: var(--primary-light); font-weight: 600;">${Number(latest.consumption || 0)} m³</strong>)</span>
+                    <strong style="color: var(--primary-light); font-weight: 600;">PHP ${Number(latest.totalAmountDue || 0).toFixed(2)} (${latest.paymentStatus})</strong>
+                  </div>
+                ` : ''}
+              </div>
+              <div class="b-actions" style="display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 10px 10px 10px;">
+                <button class="btn btn-sm btn-primary" onclick="window.app.openConsumerHistoryModal('${c.id}', this.closest('.bill-card'))" style="flex: 1;">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                  Open Folder (${bCount} Receipt${bCount === 1 ? '' : 's'})
+                </button>
+                <button class="btn btn-sm btn-outline" onclick="window.app.startReadingForConsumer('${c.id}', this.closest('.bill-card'))">
+                  ${window.AppIcons.reading('', 13)} Read Meter
+                </button>
+              </div>
             </div>
-
-            <div class="b-actions" style="display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 10px 10px 10px;">
-              <button class="btn btn-sm btn-primary" onclick="window.app.openConsumerHistoryModal('${c.id}', this.closest('.bill-card'))" style="flex: 1;">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                Open Folder (${bCount} Receipt${bCount === 1 ? '' : 's'})
-              </button>
-              <button class="btn btn-sm btn-outline" onclick="window.app.startReadingForConsumer('${c.id}', this.closest('.bill-card'))">
-                ${window.AppIcons.reading('', 13)} Read Meter
-              </button>
-            </div>
-          </div>
-        `;
-        list.appendChild(card);
-      });
+          </div>`;
+        },
+        emptyFolderHtml,
+        60
+      );
       return;
     }
 
     // MODE 2: ALL THERMAL BILL NOTICES STREAM
     const filteredBills = (this.cachedBills || []).filter(b => {
-      const consumer = this.cachedConsumers.find(c => c.id === b.consumerId);
-      const meter = this.cachedMeters.find(m => m.consumerId === b.consumerId);
-      if (q) {
-        const cName = ((consumer && consumer.name) || b.consumerName || '').toLowerCase();
-        const cAcct = ((consumer && consumer.accountNo) || b.accountNo || '').toLowerCase();
-        const cZone = ((consumer && consumer.zone) || b.zone || '').toLowerCase();
-        const mNo = ((meter && meter.meterNo) || b.meterNo || '').toLowerCase();
-        const bId = (b.id || '').toLowerCase();
-        if (!cName.includes(q) && !cAcct.includes(q) && !cZone.includes(q) && !mNo.includes(q) && !bId.includes(q)) {
-          return false;
-        }
+      if (status !== 'all' && status !== 'billed' && (b.paymentStatus || '').toLowerCase() !== status) {
+        return false;
       }
-      if (status === 'all' || status === 'billed') return true;
-      return (b.paymentStatus || '').toLowerCase() === status;
+      if (!q) return true;
+      const consumer = consumerMap.get(b.consumerId);
+      const meter = meterMap.get(b.consumerId);
+      const cName = ((consumer && consumer.name) || b.consumerName || '').toLowerCase();
+      const cAcct = ((consumer && consumer.accountNo) || b.accountNo || '').toLowerCase();
+      const cZone = ((consumer && consumer.zone) || b.zone || '').toLowerCase();
+      const mNo = ((meter && meter.meterNo) || b.meterNo || '').toLowerCase();
+      const bId = (b.id || '').toLowerCase();
+      return cName.includes(q) || cAcct.includes(q) || cZone.includes(q) || mNo.includes(q) || bId.includes(q);
     }).sort((a, b) => new Date(b.createdAt || b.billDate || 0) - new Date(a.createdAt || a.billDate || 0));
 
     if (countBadge) {
       countBadge.textContent = `${filteredBills.length} BILL${filteredBills.length === 1 ? '' : 'S'}`;
     }
 
-    list.innerHTML = '';
-    if (filteredBills.length === 0) {
-      list.innerHTML = '<div style="padding: 20px; text-align: center; color: var(--text-muted);">No thermal billing records found matching your filter.</div>';
-      return;
-    }
-
-    filteredBills.forEach(b => {
-      const consumer = this.cachedConsumers.find(c => c.id === b.consumerId);
-      const isPaid = b.paymentStatus === 'PAID';
-
-      const card = document.createElement('div');
-      card.className = `bill-card`;
-      card.innerHTML = `
-        <div class="b-header">
-          <div>
-            <strong>${consumer ? consumer.name : (b.consumerName || 'Unknown')}</strong>
-            <span class="acct-pill">${b.id} • ${b.billingPeriod}</span>
+    this._renderPaginatedCards(
+      list,
+      filteredBills,
+      (b) => {
+        const consumer = consumerMap.get(b.consumerId);
+        const isPaid = b.paymentStatus === 'PAID';
+        return `<div class="bill-card">
+          <div class="b-header">
+            <div>
+              <strong>${consumer ? consumer.name : (b.consumerName || 'Unknown')}</strong>
+              <span class="acct-pill">${b.id} • ${b.billingPeriod}</span>
+            </div>
+            <div style="display: flex; gap: 4px; align-items: center;">
+              <span class="badge ${isPaid ? 'badge-success' : 'badge-danger'}">${b.paymentStatus}</span>
+              <button class="btn btn-xs btn-outline" onclick="window.app.deleteBillRecord('${b.id}')" style="color: #F87171; border-color: rgba(239,68,68,0.4); padding: 2px 6px;" title="Delete this billing statement">Delete</button>
+            </div>
           </div>
-          <div style="display: flex; gap: 4px; align-items: center;">
-            <span class="badge ${isPaid ? 'badge-success' : 'badge-danger'}">
-              ${b.paymentStatus}
-            </span>
-            <button class="btn btn-xs btn-outline" onclick="window.app.deleteBillRecord('${b.id}')" style="color: #F87171; border-color: rgba(239,68,68,0.4); padding: 2px 6px;" title="Delete this billing statement">
-              Delete
+          <div class="b-body">
+            <div class="b-readings-grid">
+              <div class="r-cell"><span class="lbl">Previous</span><span class="val">${Number(b.previousReading || 0).toLocaleString()} m³</span></div>
+              <div class="r-cell"><span class="lbl">Current</span><span class="val">${Number(b.currentReading || 0).toLocaleString()} m³</span></div>
+              <div class="r-cell highlight"><span class="lbl">Consumption</span><span class="val">${Number(b.consumption || 0).toLocaleString()} m³</span></div>
+            </div>
+            <div class="b-summary-row" style="display: flex; justify-content: space-between; align-items: center; margin-top: 4px;">
+              <span style="font-size: 11px; color: var(--text-muted);">Due: <strong style="color: var(--text-secondary);">${b.dueDate}</strong></span>
+              <span style="font-size: 13px; color: #38BDF8;">Total Due: <strong>PHP ${Number(b.totalAmountDue || 0).toFixed(2)}</strong></span>
+            </div>
+          </div>
+          <div class="b-actions">
+            <button class="btn btn-sm btn-outline" onclick="window.app.openConsumerHistoryModal('${b.consumerId}', this.closest('.bill-card'))" style="border-color:var(--primary); color:#38BDF8; font-weight:700;">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              Folder
             </button>
+            <button class="btn btn-sm btn-outline" onclick="window.app.openThermalReceiptModal('${b.id}')">${window.AppIcons.printer('', 13)} Thermal Bill</button>
+            <button class="btn btn-sm btn-outline" onclick="window.app.openA4StatementModal('${b.id}')">${window.AppIcons.fileText('', 13)} A4 Copy</button>
+            ${!isPaid
+              ? `<button class="btn btn-sm btn-success" onclick="window.app.openPaymentModal('${b.id}')">${window.AppIcons.creditCard('', 13)} Pay</button>`
+              : `<span style="font-size: 10.5px; color: #34D399; font-weight: 600;">OR: ${b.orNumber || b.officialReceiptNo || 'N/A'}</span>`}
           </div>
-        </div>
-        <div class="b-body">
-          <div class="b-readings-grid">
-            <div class="r-cell">
-              <span class="lbl">Previous</span>
-              <span class="val">${Number(b.previousReading || 0).toLocaleString()} m³</span>
-            </div>
-            <div class="r-cell">
-              <span class="lbl">Current</span>
-              <span class="val">${Number(b.currentReading || 0).toLocaleString()} m³</span>
-            </div>
-            <div class="r-cell highlight">
-              <span class="lbl">Consumption</span>
-              <span class="val">${Number(b.consumption || 0).toLocaleString()} m³</span>
-            </div>
-          </div>
-          <div class="b-summary-row" style="display: flex; justify-content: space-between; align-items: center; margin-top: 4px;">
-            <span style="font-size: 11px; color: var(--text-muted);">Due: <strong style="color: var(--text-secondary);">${b.dueDate}</strong></span>
-            <span style="font-size: 13px; color: #38BDF8;">Total Due: <strong>PHP ${Number(b.totalAmountDue || 0).toFixed(2)}</strong></span>
-          </div>
-        </div>
-        <div class="b-actions">
-          <button class="btn btn-sm btn-outline" onclick="window.app.openConsumerHistoryModal('${b.consumerId}', this.closest('.bill-card'))" style="border-color:var(--primary); color:#38BDF8; font-weight:700;">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            Folder
-          </button>
-          <button class="btn btn-sm btn-outline" onclick="window.app.openThermalReceiptModal('${b.id}')">
-            ${window.AppIcons.printer('', 13)} Thermal Bill
-          </button>
-          <button class="btn btn-sm btn-outline" onclick="window.app.openA4StatementModal('${b.id}')">
-            ${window.AppIcons.fileText('', 13)} A4 Copy
-          </button>
-          ${!isPaid ? `
-            <button class="btn btn-sm btn-success" onclick="window.app.openPaymentModal('${b.id}')">
-              ${window.AppIcons.creditCard('', 13)} Pay
-            </button>
-          ` : `
-            <span style="font-size: 10.5px; color: #34D399; font-weight: 600;">OR: ${b.orNumber || b.officialReceiptNo || 'N/A'}</span>
-          `}
-        </div>
-      `;
-      list.appendChild(card);
-    });
+        </div>`;
+      },
+      '<div style="padding: 20px; text-align: center; color: var(--text-muted);">No thermal billing records found matching your filter.</div>',
+      60
+    );
   }
 
   renderStats() {
@@ -5547,7 +5645,8 @@ class WaterBillingApp {
     const searchInput = document.getElementById('consumer-search-input');
     if (searchInput) {
       searchInput.addEventListener('input', (e) => {
-        this.renderConsumerList(e.target.value);
+        const val = e.target.value;
+        this._debounce('consumer-search', () => this.renderConsumerList(val), 110);
       });
     }
 
@@ -5617,7 +5716,7 @@ class WaterBillingApp {
         if (btnClearRdgSearch) {
           btnClearRdgSearch.style.display = val.trim() ? 'inline-flex' : 'none';
         }
-        this.populateQuickConsumerSelect(val);
+        this._debounce('rdg-quick-search', () => this.populateQuickConsumerSelect(val), 110);
       });
       rdgSearchInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
@@ -5752,7 +5851,7 @@ class WaterBillingApp {
         if (btnClearSearch) {
           btnClearSearch.style.display = val.trim() ? 'inline-flex' : 'none';
         }
-        this.renderBillingList(undefined, val);
+        this._debounce('billing-folder-search', () => this.renderBillingList(undefined, val), 110);
       });
       folderSearchInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
@@ -6096,7 +6195,7 @@ class WaterBillingApp {
             if (!confirm(confirmMsg)) return;
 
             await window.backupEngine.restoreBackup(file);
-            await this.refreshDataCache();
+            await this.refreshDataCache({ forceAudit: true });
             await this.populateZoneDropdowns();
             this.syncPinsToMap();
             this.syncRoutesToMap();

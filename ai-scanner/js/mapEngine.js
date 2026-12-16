@@ -538,6 +538,8 @@ class FieldMapEngine {
 
     // Dynamically expand map maxBounds if pins stretched the Diclum border outward
     const polyBounds = L.latLngBounds(activeBoundary);
+    this._currentBoundaryBounds = polyBounds;
+    this._pinsBoundaryDirty = false;
     const sw = polyBounds.getSouthWest();
     const ne = polyBounds.getNorthEast();
     const dynamicMaxBounds = [
@@ -599,9 +601,27 @@ class FieldMapEngine {
 
   // ─── Pin Management & Rendering ───────────────────────────────────────────
 
+  _computePinsRenderSignature(visible) {
+    const fm = this._filterMode || 'all';
+    const zf = this._zoneFilter || '';
+    const iso = this._isolatedPinId || '';
+    const hid = this._pinsHidden ? '1' : '0';
+    let h = `${fm}|${zf}|${iso}|${hid}|${visible.length}`;
+    for (let i = 0; i < visible.length; i++) {
+      const p = visible[i];
+      const d = p.data || {};
+      h += `;${p.id}_${p.type}:${p.lat},${p.lng},${d.isCutOff ? 1 : 0},${d.isUnread ? 1 : 0},${d.meterCount || 0},${p.title || ''}`;
+    }
+    return h;
+  }
+
   setPins(pins) {
     this._pins = pins || [];
-    this._renderDicklumBoundary();
+    const nextSig = this._computePinsRenderSignature(this._pins);
+    if (nextSig !== this._lastRawPinsSig || !this._currentBoundaryBounds) {
+      this._lastRawPinsSig = nextSig;
+      this._renderDicklumBoundary();
+    }
     this._renderAllPins();
   }
 
@@ -683,10 +703,19 @@ class FieldMapEngine {
   _renderAllPins() {
     if (!this._map || !this._pinsLayerGroup) return;
 
+    const visible = this.getVisiblePins();
+    const renderKey = this._computePinsRenderSignature(visible);
+    if (renderKey === this._lastRenderedPinsKey) {
+      if (this._selectedPinKey) {
+        const [selId, selType] = this._selectedPinKey.split('_');
+        this._applyPinSelectionDOM(selId, selType, false);
+      }
+      return;
+    }
+    this._lastRenderedPinsKey = renderKey;
+
     this._pinsLayerGroup.clearLayers();
     this._pinMarkers.clear();
-
-    const visible = this.getVisiblePins();
 
     // Household positions — used to stack a meter that sits on the exact same spot
     const houseSpots = new Set(
@@ -889,6 +918,8 @@ class FieldMapEngine {
       removeCoordBadge();
 
       // Recompute elastic Barangay Diclum red boundary for the new position
+      this._lastRawPinsSig = null;
+      this._lastRenderedPinsKey = null;
       this._renderDicklumBoundary();
 
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -1156,8 +1187,8 @@ class FieldMapEngine {
       }
     } catch (_) {}
 
-    // Dynamically adjust the Barangay Diclum red border if user's GPS dot gets close to or outside the border
-    if (posChanged) {
+    // Only recompute Barangay Diclum boundary when GPS moves outside the active polygon bounds
+    if (posChanged && (!this._currentBoundaryBounds || !this._currentBoundaryBounds.contains([lat, lng]))) {
       this._renderDicklumBoundary();
     }
 

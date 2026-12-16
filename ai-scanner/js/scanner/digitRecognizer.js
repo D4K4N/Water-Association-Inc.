@@ -781,20 +781,22 @@
           : null
       };
 
-      const { normCanvas, ocrCanvas, imgData, segs, targetW, targetH } =
-        (typeof MeterImageProcessingService !== 'undefined')
-          ? new MeterImageProcessingService().prepareNormalizedDisplay(roiCanvas, subBox, {
-              polarity: roiDet.polarity,
-              tiltDeg: roiDet.tiltDeg || 0,
-              antiMoss: Boolean(roiDet.hasPartialMoss || opts.antiMoss),
-              colorAwareRed: redMode === 'INCLUDE_RED_WHOLE' || redMode === 'BLACK_PLUS_RED_DECIMAL'
-            })
-          : this.prepareRoiStrip(roiCanvas, subBox, {
-              polarity: roiDet.polarity,
-              tiltDeg: roiDet.tiltDeg || 0,
-              antiMoss: Boolean(roiDet.hasPartialMoss || opts.antiMoss),
-              colorAwareRed: redMode === 'INCLUDE_RED_WHOLE' || redMode === 'BLACK_PLUS_RED_DECIMAL'
-            });
+      const imgProcessor = (typeof MeterImageProcessingService !== 'undefined')
+        ? (this._imgProcessor || (this._imgProcessor = new MeterImageProcessingService()))
+        : null;
+      const { normCanvas, ocrCanvas, imgData, segs, targetW, targetH } = imgProcessor
+        ? imgProcessor.prepareNormalizedDisplay(roiCanvas, subBox, {
+            polarity: roiDet.polarity,
+            tiltDeg: roiDet.tiltDeg || 0,
+            antiMoss: Boolean(roiDet.hasPartialMoss || opts.antiMoss),
+            colorAwareRed: redMode === 'INCLUDE_RED_WHOLE' || redMode === 'BLACK_PLUS_RED_DECIMAL'
+          })
+        : this.prepareRoiStrip(roiCanvas, subBox, {
+            polarity: roiDet.polarity,
+            tiltDeg: roiDet.tiltDeg || 0,
+            antiMoss: Boolean(roiDet.hasPartialMoss || opts.antiMoss),
+            colorAwareRed: redMode === 'INCLUDE_RED_WHOLE' || redMode === 'BLACK_PLUS_RED_DECIMAL'
+          });
 
       const segCount = Math.max(1, segs.length || expectedCount || 5);
       const halfFlags = this.detectHalfRolledDrums(imgData, Math.min(8, Math.max(3, segCount)));

@@ -5214,7 +5214,8 @@ class WaterBillingApp {
         });
       }
     }
-    if (this.mapEngine._filter && this.mapEngine._filter !== 'all' && this.mapEngine._filter !== pinType) {
+    const activeTypeFilter = this.mapEngine._filterMode || this.mapEngine._filter || 'all';
+    if (activeTypeFilter !== 'all' && activeTypeFilter !== pinType) {
       this.mapEngine.setFilter('all');
       const typeSegment = document.getElementById('map-type-segment');
       if (typeSegment) {

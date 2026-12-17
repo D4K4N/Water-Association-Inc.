@@ -3495,3 +3495,47 @@ button[disabled].btn-disabled-safety {
   padding: 1px 7px;
   border-radius: 999px;
 }
+
+/* Separate Leaflet.markercluster Bubbles (Households vs Water Meters) */
+.dicklum-cluster-icon {
+  background: transparent;
+  border: none;
+}
+.dicklum-cluster-bubble {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 2.5px solid #FFFFFF;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+  color: #FFFFFF;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-weight: 800;
+  line-height: 1;
+  user-select: none;
+  pointer-events: auto;
+}
+.dicklum-cluster-house {
+  background: #0D9488;
+}
+.dicklum-cluster-meter {
+  background: #0284C7;
+}
+.dicklum-cluster-num {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.dicklum-cluster-bubble.lg .dicklum-cluster-num,
+.dicklum-cluster-bubble.xl .dicklum-cluster-num {
+  font-size: 13px;
+}
+.dicklum-cluster-tag {
+  font-size: 7.5px;
+  font-weight: 700;
+  opacity: 0.92;
+  letter-spacing: 0.04em;
+  margin-top: 1px;
+}

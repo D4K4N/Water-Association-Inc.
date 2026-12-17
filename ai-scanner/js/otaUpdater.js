@@ -12,8 +12,8 @@
 class DicklumOtaUpdater {
   constructor() {
     this.localVersion = '5.0.0-AI';
-    this.localBuild = Number(localStorage.getItem('dicklum_ai_ota_build_num')) || 50;
-    this.cacheName = 'dicklum-water-ai-v50';
+    this.localBuild = Number(localStorage.getItem('dicklum_ai_ota_build_num')) || 55;
+    this.cacheName = 'dicklum-water-ai-v55';
     this.otaOverrideCache = 'dicklum-ota-override-v1';
     this.githubRepo = 'D4K4N/Water-Association-Inc.';
     this.githubBranch = 'ai-scanner';
@@ -39,6 +39,9 @@ class DicklumOtaUpdater {
       { local: './js/reports.js', remote: 'js/reports.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/backup.js', remote: 'js/backup.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/offlineTileEngine.js', remote: 'js/offlineTileEngine.js', type: 'application/javascript; charset=utf-8' },
+      { local: './vendor/leaflet.markercluster/MarkerCluster.css', remote: 'vendor/leaflet.markercluster/MarkerCluster.css', type: 'text/css; charset=utf-8' },
+      { local: './vendor/leaflet.markercluster/MarkerCluster.Default.css', remote: 'vendor/leaflet.markercluster/MarkerCluster.Default.css', type: 'text/css; charset=utf-8' },
+      { local: './vendor/leaflet.markercluster/leaflet.markercluster.js', remote: 'vendor/leaflet.markercluster/leaflet.markercluster.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/mapEngine.js', remote: 'js/mapEngine.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/maplibreEngine.js', remote: 'js/maplibreEngine.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/route1DapitonData.js', remote: 'js/route1DapitonData.js', type: 'application/javascript; charset=utf-8' },

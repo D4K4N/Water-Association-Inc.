@@ -204,9 +204,14 @@ class FieldMapEngine {
     this._filterMode = 'all';
     this._mappingMode = 'mapping';
 
-    // Markers and Layer Groups
-    this._pinMarkers = new Map(); // id_type -> L.marker
+    // Separate MarkerCluster registries keyed by unique `${id}_${type}` (never merges house & meter records)
+    this._pinMarkers = new Map(); // Unified lookup: id_type -> L.marker
+    this._householdRegistry = new Map(); // id_household -> { marker, pin, coordKey, visualKey }
+    this._meterRegistry = new Map();     // id_meter|id_cluster -> { marker, pin, coordKey, visualKey }
+    this._householdClusterGroup = null;
+    this._meterClusterGroup = null;
     this._pinsLayerGroup = null;
+    this.lastSyncStats = { added: 0, updated: 0, removed: 0, unchanged: 0, totalVisible: 0, durationMs: 0 };
     this._gpsMarker = null;
     this._gpsAccuracyCircle = null;
     this._userGps = null;
@@ -266,19 +271,12 @@ class FieldMapEngine {
     }
     this._boundarySvgRenderer = L.svg({ pane: 'dicklumBoundaryPane', padding: 0.5 });
 
-    // Initialize Layer Groups & 60fps Single-Canvas HiDPI Sprite Pin Renderer
+    // Initialize Layer Groups (separate Leaflet.markercluster groups for Households vs Water Meters)
     this._boundaryLayerGroup = L.layerGroup().addTo(this._map);
+    this._householdClusterGroup = this._createClusterGroup('household').addTo(this._map);
+    this._meterClusterGroup = this._createClusterGroup('meter').addTo(this._map);
     this._pinsLayerGroup = L.layerGroup().addTo(this._map);
     this._savedRoutesLayerGroup = L.layerGroup().addTo(this._map);
-    this._pinSprites = this._buildPinSprites();
-    this._visiblePinsPrepared = [];
-    this._renderedPinHitList = [];
-    this._activeDomMarker = null;
-    this._draggingPinKey = null;
-    this._canvasDrawRaf = null;
-    this._canvasOriginLayerPt = null;
-    this._canvasBoundsPx = null;
-    this._initCanvasPinLayer();
 
     // Set initial tile layer & render Barangay Diclum Red Border Line
     this.setLayer(this._currentLayerKey);
@@ -286,16 +284,10 @@ class FieldMapEngine {
 
     // Initialize 360° Touch & Mouse Rotation Engine + Compass Sync
     this._initRotationEngine(container);
-    this._initDelegatedPinDrag(container);
 
     // Map Event Listeners
     this._map.on('click', (e) => {
       if (this._suppressMapClickUntil && Date.now() < this._suppressMapClickUntil) return;
-      const hit = this._hitTestPinAtContainerPoint(e.containerPoint);
-      if (hit) {
-        this.selectPinById(hit.pin.id, hit.pin.type, false);
-        return;
-      }
       if (this._selectedPinKey) {
         this.clearSelectedPin();
       }
@@ -308,16 +300,10 @@ class FieldMapEngine {
       const c = this._map.getCenter();
       this._currentLat = c.lat;
       this._currentLng = c.lng;
-      this._maybeRedrawCanvasDuringPan();
-    });
-
-    this._map.on('moveend viewreset resize', () => {
-      this._scheduleCanvasPinsDraw();
     });
 
     this._map.on('zoomend', () => {
       this._zoom = this._map.getZoom();
-      this._scheduleCanvasPinsDraw();
     });
 
     // Automatic container resize observer (vital for hidden views, responsive layout, PWA orientation)
@@ -426,7 +412,10 @@ class FieldMapEngine {
    * keeping a single unbroken closed loop with a 40-meter clearance from the pin to the red line.
    */
   _computeExpandedDicklumBoundary(pins) {
-    let poly = this._subdividePolygon(DICLUM_BOUNDARY_COORDS, 0.00035);
+    if (!this._baseSubdividedPoly) {
+      this._baseSubdividedPoly = this._subdividePolygon(DICLUM_BOUNDARY_COORDS, 0.00055);
+    }
+    let poly = this._baseSubdividedPoly.slice();
 
     const validPts = [];
     if (pins && pins.length > 0) {
@@ -636,11 +625,28 @@ class FieldMapEngine {
     return h;
   }
 
+  _computePinExtentKey(pins) {
+    let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity, valid = 0;
+    for (let i = 0; i < pins.length; i++) {
+      const p = pins[i];
+      const lat = Number(p.lat ?? p.householdLat ?? p.meterLat);
+      const lng = Number(p.lng ?? p.householdLng ?? p.meterLng);
+      if (isNaN(lat) || isNaN(lng)) continue;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      if (lng < minLng) minLng = lng;
+      if (lng > maxLng) maxLng = lng;
+      valid++;
+    }
+    if (valid === 0) return 'empty';
+    return `${minLat.toFixed(5)},${maxLat.toFixed(5)},${minLng.toFixed(5)},${maxLng.toFixed(5)}`;
+  }
+
   setPins(pins) {
     this._pins = pins || [];
-    const nextSig = this._computePinsRenderSignature(this._pins);
-    if (nextSig !== this._lastRawPinsSig || !this._currentBoundaryBounds) {
-      this._lastRawPinsSig = nextSig;
+    const extentKey = this._computePinExtentKey(this._pins);
+    if (!this._currentBoundaryBounds || extentKey !== this._lastBoundaryExtentKey) {
+      this._lastBoundaryExtentKey = extentKey;
       this._renderDicklumBoundary();
     }
     this._renderAllPins();
@@ -721,549 +727,229 @@ class FieldMapEngine {
     return true;
   }
 
-  /**
-   * Pre-renders 6 crisp 2x HiDPI pin sprites once at startup so 500–5,000+ pins
-   * draw onto a single <canvas> in < 0.5ms with zero DOM marker lag.
-   */
-  _buildPinSprites() {
-    if (typeof document === 'undefined') return {};
-    const sprites = {};
-    const scale = 2; // Crisp HiDPI retina sprites
-    const logicalW = 32;
-    const logicalH = 38;
-    const defs = [
-      { key: 'household',        color: '#0D9488', type: 'household' },
-      { key: 'household_cutoff', color: '#DC2626', type: 'household' },
-      { key: 'meter',            color: '#0284C7', type: 'meter' },
-      { key: 'meter_cutoff',     color: '#DC2626', type: 'meter' },
-      { key: 'cluster',          color: '#6D28D9', type: 'cluster' },
-      { key: 'cluster_cutoff',   color: '#DC2626', type: 'cluster' }
-    ];
-
-    for (const def of defs) {
-      const c = document.createElement('canvas');
-      c.width = logicalW * scale;
-      c.height = logicalH * scale;
-      const ctx = c.getContext('2d');
-      ctx.scale(scale, scale);
-
-      const cx = 16;
-      const cy = 15;
-      const r = 12;
-
-      // Subtle contact shadow
-      ctx.save();
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
-      ctx.beginPath();
-      ctx.ellipse(cx, 35.5, 5.5, 2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      // Pointer tail
-      ctx.fillStyle = def.color;
-      ctx.beginPath();
-      ctx.moveTo(cx - 5, cy + r - 2);
-      ctx.lineTo(cx + 5, cy + r - 2);
-      ctx.lineTo(cx, 35);
-      ctx.closePath();
-      ctx.fill();
-
-      // Main circular pin body with white border
-      ctx.save();
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
-      ctx.shadowBlur = 3;
-      ctx.shadowOffsetY = 1.5;
-      ctx.fillStyle = def.color;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Crisp white vector glyph inside circle
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 1.75;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      if (def.type === 'household') {
-        // House roof & walls
-        ctx.moveTo(cx - 5.2, cy - 0.5);
-        ctx.lineTo(cx, cy - 5.2);
-        ctx.lineTo(cx + 5.2, cy - 0.5);
-        ctx.moveTo(cx - 3.8, cy - 1.5);
-        ctx.lineTo(cx - 3.8, cy + 4.5);
-        ctx.lineTo(cx + 3.8, cy + 4.5);
-        ctx.lineTo(cx + 3.8, cy - 1.5);
-        ctx.stroke();
-      } else if (def.type === 'meter') {
-        // Water droplet
-        ctx.moveTo(cx, cy - 5.4);
-        ctx.bezierCurveTo(cx + 4.4, cy - 0.4, cx + 4.4, cy + 4.8, cx, cy + 4.8);
-        ctx.bezierCurveTo(cx - 4.4, cy + 4.8, cx - 4.4, cy - 0.4, cx, cy - 5.4);
-        ctx.stroke();
-      } else {
-        // Cluster gauge / manifold
-        ctx.arc(cx, cy + 0.5, 4.6, 0, Math.PI * 2);
-        ctx.moveTo(cx, cy - 1.8);
-        ctx.lineTo(cx, cy + 0.6);
-        ctx.lineTo(cx + 2.2, cy + 1.8);
-        ctx.moveTo(cx - 2.2, cy - 5.3);
-        ctx.lineTo(cx + 2.2, cy - 5.3);
-        ctx.stroke();
-      }
-
-      sprites[def.key] = c;
+  _createClusterGroup(kind = 'household') {
+    if (typeof L !== 'undefined' && typeof L.markerClusterGroup === 'function') {
+      const isHouse = kind === 'household';
+      return L.markerClusterGroup({
+        chunkedLoading: true,
+        chunkInterval: 50,
+        chunkDelay: 16,
+        maxClusterRadius: isHouse ? 48 : 44,
+        disableClusteringAtZoom: 19,
+        spiderfyOnMaxZoom: true,
+        spiderfyDistanceMultiplier: 1.5,
+        showCoverageOnHover: false,
+        zoomToBoundsOnClick: true,
+        removeOutsideVisibleBounds: true,
+        animate: true,
+        animateAddingMarkers: false,
+        iconCreateFunction: (cluster) => {
+          const count = cluster.getChildCount();
+          const sizeClass = count < 10 ? 'sm' : (count < 50 ? 'md' : (count < 100 ? 'lg' : 'xl'));
+          const px = count < 10 ? 34 : (count < 50 ? 40 : (count < 100 ? 44 : 50));
+          const typeClass = isHouse ? 'dicklum-cluster-house' : 'dicklum-cluster-meter';
+          const badgeLabel = isHouse ? 'H' : 'M';
+          return L.divIcon({
+            html: `<div class="dicklum-cluster-bubble ${typeClass} ${sizeClass}"><span class="dicklum-cluster-num">${count}</span><span class="dicklum-cluster-tag">${badgeLabel}</span></div>`,
+            className: 'dicklum-cluster-icon',
+            iconSize: [px, px],
+            iconAnchor: [px / 2, px / 2]
+          });
+        }
+      });
     }
-    return sprites;
+    return L.layerGroup();
   }
 
-  _initCanvasPinLayer() {
-    if (!this._map || typeof document === 'undefined') return;
-    const markerPane = this._map.getPane('markerPane');
-    if (!markerPane) return;
-
-    const canvas = document.createElement('canvas');
-    canvas.className = 'dicklum-pins-canvas';
-    canvas.style.position = 'absolute';
-    canvas.style.top = '0';
-    canvas.style.left = '0';
-    canvas.style.pointerEvents = 'none';
-    canvas.style.zIndex = '250';
-    markerPane.appendChild(canvas);
-    this._pinsCanvas = canvas;
-  }
-
-  _scheduleCanvasPinsDraw() {
-    if (this._canvasDrawRaf) return;
-    this._canvasDrawRaf = requestAnimationFrame(() => {
-      this._canvasDrawRaf = null;
-      this._drawCanvasPins();
-    });
-  }
-
-  _maybeRedrawCanvasDuringPan() {
-    if (!this._map || !this._canvasBoundsPx) {
-      this._scheduleCanvasPinsDraw();
-      return;
-    }
-    const topLeft = this._map.containerPointToLayerPoint([0, 0]);
-    const size = this._map.getSize();
-    const b = this._canvasBoundsPx;
-    // Only redraw mid-pan if user dragged past the 25% overscan buffer
-    if (
-      topLeft.x < b.minX + 24 ||
-      topLeft.y < b.minY + 24 ||
-      (topLeft.x + size.x) > b.maxX - 24 ||
-      (topLeft.y + size.y) > b.maxY - 24
-    ) {
-      this._scheduleCanvasPinsDraw();
-    }
-  }
-
-  _drawCanvasPins() {
-    if (!this._map || !this._pinsCanvas) return;
-    const size = this._map.getSize();
-    if (!size || size.x <= 0 || size.y <= 0) return;
-
-    const padX = Math.round(size.x * 0.25);
-    const padY = Math.round(size.y * 0.25);
-    const canvasW = size.x + padX * 2;
-    const canvasH = size.y + padY * 2;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-    const topLeft = this._map.containerPointToLayerPoint([-padX, -padY]);
-    L.DomUtil.setPosition(this._pinsCanvas, topLeft);
-    this._canvasOriginLayerPt = topLeft;
-    this._canvasBoundsPx = {
-      minX: topLeft.x,
-      minY: topLeft.y,
-      maxX: topLeft.x + canvasW,
-      maxY: topLeft.y + canvasH
-    };
-
-    const targetW = Math.round(canvasW * dpr);
-    const targetH = Math.round(canvasH * dpr);
-    if (this._pinsCanvas.width !== targetW || this._pinsCanvas.height !== targetH) {
-      this._pinsCanvas.width = targetW;
-      this._pinsCanvas.height = targetH;
-      this._pinsCanvas.style.width = `${canvasW}px`;
-      this._pinsCanvas.style.height = `${canvasH}px`;
-    }
-
-    const ctx = this._pinsCanvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, canvasW, canvasH);
-
-    const items = this._visiblePinsPrepared || [];
-    const hitList = [];
-    if (items.length === 0) {
-      this._renderedPinHitList = hitList;
-      return;
-    }
-
-    const bounds = this._map.getBounds().pad(0.30);
-    const ox = topLeft.x;
-    const oy = topLeft.y;
-    const sprites = this._pinSprites || {};
-
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      if (!bounds.contains([it.lat, it.lng])) continue;
-      if (this._draggingPinKey && it.key === this._draggingPinKey) continue;
-
-      const lp = this._map.latLngToLayerPoint([it.lat, it.lng]);
-      const x = lp.x - ox;
-      const y = lp.y - oy - it.yLift;
-      if (x < -36 || x > canvasW + 36 || y < -44 || y > canvasH + 44) continue;
-
-      const spriteKey = it.isCutOff ? `${it.type}_cutoff` : it.type;
-      const sprite = sprites[spriteKey] || sprites.household;
-      if (sprite) {
-        ctx.drawImage(sprite, Math.round(x - 16), Math.round(y - 36), 32, 38);
-      }
-
-      if (it.type === 'cluster' && it.mCount > 0) {
-        const bx = x + 10;
-        const by = y - 28;
-        ctx.fillStyle = '#111927';
-        ctx.strokeStyle = '#8B5CF6';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(bx, by, 7.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = 'bold 9px system-ui, -apple-system, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(String(it.mCount), bx, by + 0.5);
-      }
-
-      hitList.push(it);
-    }
-
-    this._renderedPinHitList = hitList;
-  }
-
-  _hitTestPinAtContainerPoint(containerPt, hitRadius = 19) {
-    if (!this._map || !containerPt) return null;
-    const list = this._renderedPinHitList || [];
-    const r2 = hitRadius * hitRadius;
-    // Reverse order so top-most drawn pin (household > meter > cluster) wins
-    for (let i = list.length - 1; i >= 0; i--) {
-      const it = list[i];
-      const pt = this._map.latLngToContainerPoint([it.lat, it.lng]);
-      const cx = pt.x;
-      const cy = pt.y - 21 - it.yLift;
-      const dx = containerPt.x - cx;
-      const dy = containerPt.y - cy;
-      if (dx * dx + dy * dy <= r2) {
-        return it;
-      }
-    }
-    return null;
-  }
-
-  _mountActiveDomMarker(pin, isSearchHighlight = false, isDragging = false) {
-    if (!this._map || !this._pinsLayerGroup) return null;
-    if (this._activeDomMarker) {
-      this._pinsLayerGroup.removeLayer(this._activeDomMarker);
-      this._activeDomMarker = null;
-    }
-    if (!pin) return null;
-
-    const lat = Number(pin.lat ?? pin.householdLat ?? pin.meterLat);
-    const lng = Number(pin.lng ?? pin.householdLng ?? pin.meterLng);
-    if (isNaN(lat) || isNaN(lng)) return null;
-
-    const matchedPrep = (this._visiblePinsPrepared || []).find(it => String(it.pin.id) === String(pin.id) && it.type === pin.type);
-    const yLift = matchedPrep ? matchedPrep.yLift : 0;
-
-    const customIcon = L.divIcon({
+  _createPinDivIcon(pin, overlapsHouse = false) {
+    return L.divIcon({
       className: 'custom-map-pin',
       html: this._createPinHTML(pin),
       iconSize: [28, 34],
-      iconAnchor: yLift > 0 ? [14, 68] : [14, 34]
+      // A meter sharing a house's exact spot is lifted above it so both stay visible
+      iconAnchor: overlapsHouse ? [14, 68] : [14, 34]
     });
+  }
 
+  _createPinMarker(pin, lat, lng, overlapsHouse = false) {
+    const type = pin.type;
     const marker = L.marker([lat, lng], {
-      icon: customIcon,
+      icon: this._createPinDivIcon(pin, overlapsHouse),
       riseOnHover: false,
-      zIndexOffset: isDragging ? 12000 : 9500
+      zIndexOffset: type === 'household' ? 400 : (type === 'cluster' ? 200 : 300)
     });
-    marker._pinData = pin;
-    this._pinsLayerGroup.addLayer(marker);
-    this._activeDomMarker = marker;
 
-    const iconEl = marker.getElement();
-    if (iconEl) {
-      iconEl.style.zIndex = isDragging ? '12000' : '9500';
-      if (isDragging) iconEl.classList.add('is-dragging-pin-marker');
-      const pinEl = iconEl.querySelector('.map-pin');
-      if (pinEl) {
-        pinEl.classList.add('selected');
-        if (isSearchHighlight) pinEl.classList.add('search-hovered');
-        if (isDragging) pinEl.classList.add('is-dragging-pin');
+    marker._pinData = pin;
+    marker.on('click', (e) => {
+      L.DomEvent.stopPropagation(e);
+      if (marker._suppressNextPinClick) {
+        marker._suppressNextPinClick = false;
+        return;
       }
-    }
+      this.selectPinById(marker._pinData.id, marker._pinData.type, false);
+    });
+
+    // Attach long-press drag handler ONLY when Leaflet mounts this marker's DOM element
+    // (guarded by _longPressDragBound so listeners never accumulate across cluster expansions)
+    marker.on('add', () => {
+      this._bindLongPressPinDrag(marker, marker._pinData);
+      if (this._selectedPinKey && this._selectedPinKey === `${marker._pinData.id}_${marker._pinData.type}`) {
+        this._applyPinSelectionDOM(marker._pinData.id, marker._pinData.type, Boolean(this._selectedPinIsSearch));
+      }
+    });
+
     return marker;
   }
 
-  _initDelegatedPinDrag(container) {
-    if (!container || container._delegatedPinDragBound) return;
-    container._delegatedPinDragBound = true;
+  _syncClusterGroup(clusterGroup, registry, nextPins, houseSpots) {
+    let added = 0, updated = 0, removed = 0, unchanged = 0;
+    if (!clusterGroup) return { added, updated, removed, unchanged };
 
-    let pressTimer = null;
-    let isDraggingPin = false;
-    let activePointerId = null;
-    let startClientX = 0;
-    let startClientY = 0;
-    let activeItem = null;
-    let dragMarker = null;
-    let currentLatLng = null;
+    const nextKeys = new Set();
+    const toAdd = [];
+    const toRemove = [];
+    const toRefresh = [];
 
-    const getClientXY = (ev) => {
-      if (ev.touches && ev.touches.length > 0) return { x: ev.touches[0].clientX, y: ev.touches[0].clientY };
-      if (ev.changedTouches && ev.changedTouches.length > 0) return { x: ev.changedTouches[0].clientX, y: ev.changedTouches[0].clientY };
-      return { x: ev.clientX, y: ev.clientY };
-    };
+    for (let i = 0; i < nextPins.length; i++) {
+      const pin = nextPins[i];
+      const lat = Number(pin.lat ?? pin.householdLat ?? pin.meterLat);
+      const lng = Number(pin.lng ?? pin.householdLng ?? pin.meterLng);
+      if (isNaN(lat) || isNaN(lng)) continue;
 
-    const getContainerPt = (pt) => {
-      const rect = container.getBoundingClientRect();
-      return L.point(pt.x - rect.left, pt.y - rect.top);
-    };
+      const type = pin.type || 'household';
+      const key = `${pin.id || pin.accountNo || i}_${type}`;
+      nextKeys.add(key);
 
-    const cancelPressTimer = () => {
-      if (pressTimer) {
-        clearTimeout(pressTimer);
-        pressTimer = null;
-      }
-    };
+      const d = pin.data || {};
+      const overlapsHouse = type !== 'household' && houseSpots.has(`${lat.toFixed(6)},${lng.toFixed(6)}`);
+      const coordKey = `${lat.toFixed(6)},${lng.toFixed(6)},${overlapsHouse ? 1 : 0}`;
+      const isCutOff = Boolean(d.isCutOff || d.status === 'Disconnected' || d.status === 'Cut-Off');
+      const mCount = Number(d.meterCount || (d.meters && d.meters.length) || 0);
+      const visualKey = `${type}|${isCutOff ? 1 : 0}|${d.isUnread ? 1 : 0}|${mCount}|${pin.title || ''}|${d.name || ''}|${d.ownerSummary || ''}`;
 
-    const updateCoordBadge = (lat, lng) => {
-      const iconEl = dragMarker && dragMarker.getElement();
-      if (!iconEl) return;
-      const pinEl = iconEl.querySelector('.map-pin');
-      if (!pinEl) return;
-      let badge = pinEl.querySelector('.pin-drag-coords-pill');
-      if (!badge) {
-        badge = document.createElement('div');
-        badge.className = 'pin-drag-coords-pill';
-        pinEl.appendChild(badge);
-      }
-      badge.textContent = `RELOCATE · ${lat.toFixed(6)}, ${lng.toFixed(6)}`;
-    };
-
-    const activatePinDrag = () => {
-      pressTimer = null;
-      if (!activeItem || !this._map) return;
-      isDraggingPin = true;
-      this._suppressMapClickUntil = Date.now() + 900;
-      this._draggingPinKey = activeItem.key;
-
-      if (this._map.dragging) this._map.dragging.disable();
-      dragMarker = this._mountActiveDomMarker(activeItem.pin, false, true);
-      this._drawCanvasPins();
-
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try { navigator.vibrate(50); } catch (_) {}
-      }
-      currentLatLng = L.latLng(activeItem.lat, activeItem.lng);
-      updateCoordBadge(currentLatLng.lat, currentLatLng.lng);
-    };
-
-    const onMove = (ev) => {
-      if (activePointerId !== null && ev.pointerId !== undefined && ev.pointerId !== activePointerId) return;
-      const pt = getClientXY(ev);
-      if (!isDraggingPin) {
-        if (pressTimer && Math.hypot(pt.x - startClientX, pt.y - startClientY) > 22) {
-          cancelPressTimer();
-          detachWindowListeners();
-          activeItem = null;
+      const existing = registry.get(key);
+      if (existing) {
+        existing.pin = pin;
+        existing.marker._pinData = pin;
+        let changed = false;
+        if (existing.coordKey !== coordKey) {
+          existing.marker.setLatLng([lat, lng]);
+          if (existing.overlapsHouse !== overlapsHouse) {
+            existing.marker.setIcon(this._createPinDivIcon(pin, overlapsHouse));
+            existing.overlapsHouse = overlapsHouse;
+          }
+          existing.coordKey = coordKey;
+          changed = true;
         }
-        return;
-      }
-
-      if (ev.cancelable) ev.preventDefault();
-      ev.stopPropagation();
-
-      if (!this._map || !dragMarker) return;
-      const newLatLng = this._map.containerPointToLatLng(getContainerPt(pt));
-      if (!newLatLng || isNaN(newLatLng.lat) || isNaN(newLatLng.lng)) return;
-
-      currentLatLng = newLatLng;
-      dragMarker.setLatLng(newLatLng);
-      activeItem.lat = newLatLng.lat;
-      activeItem.lng = newLatLng.lng;
-      activeItem.pin.lat = newLatLng.lat;
-      activeItem.pin.lng = newLatLng.lng;
-      updateCoordBadge(newLatLng.lat, newLatLng.lng);
-    };
-
-    const detachWindowListeners = () => {
-      window.removeEventListener('pointermove', onMove, false);
-      window.removeEventListener('pointerup', onEnd, false);
-      window.removeEventListener('pointercancel', onEnd, false);
-      window.removeEventListener('touchmove', onMove, false);
-      window.removeEventListener('touchend', onEnd, false);
-      window.removeEventListener('touchcancel', onEnd, false);
-      window.removeEventListener('mousemove', onMove, false);
-      window.removeEventListener('mouseup', onEnd, false);
-    };
-
-    const onEnd = () => {
-      cancelPressTimer();
-      detachWindowListeners();
-      activePointerId = null;
-
-      if (!isDraggingPin) {
-        activeItem = null;
-        return;
-      }
-
-      const movedPin = activeItem ? activeItem.pin : null;
-      const finalLatLng = currentLatLng;
-      isDraggingPin = false;
-      activeItem = null;
-      this._draggingPinKey = null;
-      this._suppressMapClickUntil = Date.now() + 450;
-
-      if (this._map && this._map.dragging) this._map.dragging.enable();
-      if (this._activeDomMarker && this._pinsLayerGroup) {
-        this._pinsLayerGroup.removeLayer(this._activeDomMarker);
-        this._activeDomMarker = null;
-      }
-      dragMarker = null;
-
-      this._lastRawPinsSig = null;
-      this._lastRenderedPinsKey = null;
-      this._renderDicklumBoundary();
-      this._drawCanvasPins();
-
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try { navigator.vibrate(25); } catch (_) {}
-      }
-      if (this.movePinCallback && movedPin && finalLatLng) {
-        this.movePinCallback(movedPin, Number(finalLatLng.lat), Number(finalLatLng.lng));
-      }
-    };
-
-    const onStart = (ev) => {
-      if (ev.type === 'mousedown' && ev.button !== 0) return;
-      if (ev.type === 'pointerdown' && ev.pointerType === 'mouse' && ev.button !== 0) return;
-      if (ev.touches && ev.touches.length > 1) return;
-
-      const pt = getClientXY(ev);
-      const hit = this._hitTestPinAtContainerPoint(getContainerPt(pt));
-      if (!hit) return;
-
-      activeItem = hit;
-      startClientX = pt.x;
-      startClientY = pt.y;
-      activePointerId = ev.pointerId !== undefined ? ev.pointerId : null;
-
-      cancelPressTimer();
-      pressTimer = setTimeout(activatePinDrag, 260);
-
-      if (typeof window.PointerEvent !== 'undefined' && ev.type === 'pointerdown') {
-        window.addEventListener('pointermove', onMove, false);
-        window.addEventListener('pointerup', onEnd, false);
-        window.addEventListener('pointercancel', onEnd, false);
-      } else if (ev.type === 'touchstart') {
-        window.addEventListener('touchmove', onMove, { passive: false });
-        window.addEventListener('touchend', onEnd, false);
-        window.addEventListener('touchcancel', onEnd, false);
+        if (existing.visualKey !== visualKey) {
+          existing.marker.setIcon(this._createPinDivIcon(pin, overlapsHouse));
+          existing.visualKey = visualKey;
+          existing.overlapsHouse = overlapsHouse;
+          toRefresh.push(existing.marker);
+          changed = true;
+        }
+        if (changed) updated++;
+        else unchanged++;
       } else {
-        window.addEventListener('mousemove', onMove, false);
-        window.addEventListener('mouseup', onEnd, false);
+        const marker = this._createPinMarker(pin, lat, lng, overlapsHouse);
+        registry.set(key, { marker, pin, coordKey, visualKey, overlapsHouse });
+        this._pinMarkers.set(key, marker);
+        toAdd.push(marker);
+        added++;
       }
-    };
-
-    if (typeof window.PointerEvent !== 'undefined') {
-      container.addEventListener('pointerdown', onStart, false);
-    } else {
-      container.addEventListener('mousedown', onStart, false);
-      container.addEventListener('touchstart', onStart, { passive: true });
     }
 
-    // Lightweight desktop hover cursor feedback without 500 DOM wrappers
-    let hoverRaf = null;
-    container.addEventListener('mousemove', (ev) => {
-      if (isDraggingPin || hoverRaf) return;
-      const cx = ev.clientX, cy = ev.clientY;
-      hoverRaf = requestAnimationFrame(() => {
-        hoverRaf = null;
-        const hit = this._hitTestPinAtContainerPoint(getContainerPt({ x: cx, y: cy }));
-        container.style.cursor = hit ? 'pointer' : '';
-      });
-    }, { passive: true });
+    for (const [key, entry] of registry.entries()) {
+      if (!nextKeys.has(key)) {
+        toRemove.push(entry.marker);
+        registry.delete(key);
+        this._pinMarkers.delete(key);
+        removed++;
+      }
+    }
+
+    if (toRemove.length > 0) {
+      if (typeof clusterGroup.removeLayers === 'function') {
+        clusterGroup.removeLayers(toRemove);
+      } else {
+        for (const m of toRemove) clusterGroup.removeLayer(m);
+      }
+    }
+    if (toAdd.length > 0) {
+      if (typeof clusterGroup.addLayers === 'function') {
+        clusterGroup.addLayers(toAdd);
+      } else {
+        for (const m of toAdd) clusterGroup.addLayer(m);
+      }
+    }
+    if (toRefresh.length > 0 && typeof clusterGroup.refreshClusters === 'function') {
+      try { clusterGroup.refreshClusters(toRefresh); } catch (_) {}
+    }
+
+    return { added, updated, removed, unchanged };
   }
 
   _renderAllPins() {
     if (!this._map) return;
+    const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
 
     const visible = this.getVisiblePins();
     const renderKey = this._computePinsRenderSignature(visible);
     if (renderKey === this._lastRenderedPinsKey) {
+      this.lastSyncStats = {
+        added: 0,
+        updated: 0,
+        removed: 0,
+        unchanged: visible.length,
+        totalVisible: visible.length,
+        durationMs: Number((((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0).toFixed(2))
+      };
       if (this._selectedPinKey) {
-        const [selId, selType] = this._selectedPinKey.split('_');
-        this._applyPinSelectionDOM(selId, selType, false);
+        const idx = this._selectedPinKey.lastIndexOf('_');
+        const selId = idx > 0 ? this._selectedPinKey.slice(0, idx) : this._selectedPinKey;
+        const selType = idx > 0 ? this._selectedPinKey.slice(idx + 1) : '';
+        this._applyPinSelectionDOM(selId, selType, Boolean(this._selectedPinIsSearch));
       }
       return;
     }
     this._lastRenderedPinsKey = renderKey;
-    this._pinMarkers.clear();
 
-    // Household positions — used to stack a meter that sits on the exact same spot
+    const nextHouses = [];
+    const nextMeters = [];
     const houseSpots = new Set();
+
     for (let i = 0; i < visible.length; i++) {
       const p = visible[i];
       if (p.type === 'household') {
+        nextHouses.push(p);
         const lat = Number(p.lat ?? p.householdLat);
         const lng = Number(p.lng ?? p.householdLng);
         if (!isNaN(lat) && !isNaN(lng)) {
           houseSpots.add(`${lat.toFixed(6)},${lng.toFixed(6)}`);
         }
+      } else {
+        nextMeters.push(p);
       }
     }
 
-    // Prepare flat z-sorted draw list: cluster (bottom) -> meter (mid) -> household (top)
-    const zOrder = { cluster: 0, meter: 1, household: 2 };
-    const prepared = [];
-    for (let i = 0; i < visible.length; i++) {
-      const pin = visible[i];
-      const lat = Number(pin.lat ?? pin.householdLat ?? pin.meterLat);
-      const lng = Number(pin.lng ?? pin.householdLng ?? pin.meterLng);
-      if (isNaN(lat) || isNaN(lng)) continue;
-      const type = pin.type || 'household';
-      const d = pin.data || {};
-      const overlapsHouse = type !== 'household' && houseSpots.has(`${lat.toFixed(6)},${lng.toFixed(6)}`);
-      prepared.push({
-        pin,
-        key: `${pin.id || pin.accountNo || i}_${type}`,
-        type,
-        lat,
-        lng,
-        yLift: overlapsHouse ? 34 : 0,
-        isCutOff: Boolean(d.isCutOff || d.status === 'Disconnected' || d.status === 'Cut-Off'),
-        mCount: Number(d.meterCount || (d.meters && d.meters.length) || 0),
-        z: zOrder[type] ?? 2
-      });
-    }
-    prepared.sort((a, b) => a.z - b.z);
-    this._visiblePinsPrepared = prepared;
+    const hStats = this._syncClusterGroup(this._householdClusterGroup, this._householdRegistry, nextHouses, houseSpots);
+    const mStats = this._syncClusterGroup(this._meterClusterGroup, this._meterRegistry, nextMeters, houseSpots);
 
-    this._drawCanvasPins();
+    const t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    this.lastSyncStats = {
+      added: hStats.added + mStats.added,
+      updated: hStats.updated + mStats.updated,
+      removed: hStats.removed + mStats.removed,
+      unchanged: hStats.unchanged + mStats.unchanged,
+      totalVisible: visible.length,
+      durationMs: Number((t1 - t0).toFixed(2))
+    };
 
     if (this._selectedPinKey) {
-      const [selId, selType] = this._selectedPinKey.split('_');
-      this._applyPinSelectionDOM(selId, selType, false);
+      const idx = this._selectedPinKey.lastIndexOf('_');
+      const selId = idx > 0 ? this._selectedPinKey.slice(0, idx) : this._selectedPinKey;
+      const selType = idx > 0 ? this._selectedPinKey.slice(idx + 1) : '';
+      this._applyPinSelectionDOM(selId, selType, Boolean(this._selectedPinIsSearch));
     }
   }
 
@@ -1414,7 +1100,22 @@ class FieldMapEngine {
       }
       removeCoordBadge();
 
-      // Recompute elastic Barangay Diclum red boundary for the new position
+      // Refresh this single dragged marker's cluster membership & elastic Diclum boundary
+      const activePin = marker._pinData || pin;
+      const pinKey = `${activePin.id || activePin.accountNo || ''}_${activePin.type}`;
+      const targetGroup = activePin.type === 'household' ? this._householdClusterGroup : this._meterClusterGroup;
+      const targetReg = activePin.type === 'household' ? this._householdRegistry : this._meterRegistry;
+      const regEntry = targetReg ? targetReg.get(pinKey) : null;
+      if (regEntry && currentLatLng) {
+        regEntry.coordKey = `${Number(currentLatLng.lat).toFixed(6)},${Number(currentLatLng.lng).toFixed(6)},${regEntry.overlapsHouse ? 1 : 0}`;
+      }
+      if (targetGroup && typeof targetGroup.removeLayer === 'function' && typeof targetGroup.addLayer === 'function') {
+        try {
+          targetGroup.removeLayer(marker);
+          targetGroup.addLayer(marker);
+        } catch (_) {}
+      }
+
       this._lastRawPinsSig = null;
       this._lastRenderedPinsKey = null;
       this._renderDicklumBoundary();
@@ -1557,26 +1258,56 @@ class FieldMapEngine {
   }
 
   _applyPinSelectionDOM(id, type, isSearchHighlight = false) {
-    const pin = (this._pins || []).find(p => String(p.id) === String(id) && (!type || p.type === type));
-    if (!pin) {
-      this.clearSelectedPin();
-      return;
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('.map-pin.selected, .map-pin.search-hovered').forEach(el => {
+      el.classList.remove('selected', 'search-hovered');
+      const wrapper = el.closest('.leaflet-marker-icon');
+      if (wrapper) wrapper.style.zIndex = '';
+    });
+    const key = `${id}_${type}`;
+    const marker = this._pinMarkers.get(key);
+    const wrapper = marker && typeof marker.getElement === 'function' ? marker.getElement() : null;
+    const pinEl = wrapper ? wrapper.querySelector('.map-pin') : null;
+    if (pinEl) {
+      pinEl.classList.add('selected');
+      if (isSearchHighlight) pinEl.classList.add('search-hovered');
+      wrapper.style.zIndex = '9500';
     }
-    this._mountActiveDomMarker(pin, isSearchHighlight, false);
   }
 
   clearSelectedPin() {
     this._selectedPinKey = null;
-    if (this._activeDomMarker && this._pinsLayerGroup) {
-      this._pinsLayerGroup.removeLayer(this._activeDomMarker);
-      this._activeDomMarker = null;
-    }
+    this._selectedPinIsSearch = false;
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('.map-pin.selected, .map-pin.search-hovered').forEach(el => {
+      el.classList.remove('selected', 'search-hovered');
+      const wrapper = el.closest('.leaflet-marker-icon');
+      if (wrapper) {
+        wrapper.style.zIndex = '';
+      }
+    });
   }
 
   selectPinById(id, type, isSearchHighlight = true) {
     const pin = this._pins.find(p => String(p.id) === String(id) && (!type || p.type === type));
-    this._selectedPinKey = `${id}_${type || (pin ? pin.type : '')}`;
-    this._applyPinSelectionDOM(id, type || (pin ? pin.type : ''), isSearchHighlight);
+    const resolvedType = type || (pin ? pin.type : '');
+    const key = `${id}_${resolvedType}`;
+    this._selectedPinKey = key;
+    this._selectedPinIsSearch = Boolean(isSearchHighlight);
+
+    const marker = this._pinMarkers.get(key);
+    const clusterGroup = resolvedType === 'household' ? this._householdClusterGroup : this._meterClusterGroup;
+    const revealAndHighlight = () => this._applyPinSelectionDOM(id, resolvedType, isSearchHighlight);
+
+    if (marker && clusterGroup && typeof clusterGroup.zoomToShowLayer === 'function') {
+      try {
+        clusterGroup.zoomToShowLayer(marker, revealAndHighlight);
+      } catch (_) {
+        revealAndHighlight();
+      }
+    } else {
+      revealAndHighlight();
+    }
 
     if (pin && this.selectPinCallback) {
       this.selectPinCallback(pin);
@@ -1772,7 +1503,6 @@ class FieldMapEngine {
   resize() {
     if (this._map) {
       this._map.invalidateSize();
-      this._scheduleCanvasPinsDraw();
     }
   }
 
@@ -2058,6 +1788,14 @@ class FieldMapEngine {
   setSavedRoutes(routes) {
     this._savedRoutes = routes || [];
     if (!this._savedRoutesLayerGroup) return;
+
+    let routeSig = `${this._savedRoutes.length}`;
+    for (let i = 0; i < this._savedRoutes.length; i++) {
+      const r = this._savedRoutes[i];
+      routeSig += `|${r.id || i}:${r.points ? r.points.length : 0}`;
+    }
+    if (routeSig === this._lastRoutesSig) return;
+    this._lastRoutesSig = routeSig;
 
     this._savedRoutesLayerGroup.clearLayers();
 

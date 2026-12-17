@@ -6,7 +6,7 @@
  * - Automatic background silent updates when internet is available (zero data loss; IndexedDB is never touched)
  */
 
-const CACHE_VERSION = '54';
+const CACHE_VERSION = '55';
 const CACHE_NAME = `dicklum-water-ai-v${CACHE_VERSION}`;
 const OTA_OVERRIDE_CACHE = 'dicklum-ota-override-v1';
 const TILE_CACHE_NAME = 'dicklum-tiles-cache-v3';
@@ -21,6 +21,9 @@ const ASSETS_TO_CACHE = [
   './css/print-a4.css',
   './vendor/leaflet/leaflet.css',
   './vendor/leaflet/leaflet.js',
+  './vendor/leaflet.markercluster/MarkerCluster.css',
+  './vendor/leaflet.markercluster/MarkerCluster.Default.css',
+  './vendor/leaflet.markercluster/leaflet.markercluster.js',
   './vendor/maplibre/maplibre-gl.css',
   './vendor/maplibre/maplibre-gl.js',
   './vendor/html2pdf/html2pdf.bundle.min.js',

@@ -406,7 +406,7 @@ html, body {
 #field-map,
 #field-map.leaflet-container,
 #field-map.maplibregl-map {
-  background: #090e17 !important; /* Deep dark satellite terrain base tone */
+  background: #162032 !important; /* Soft dark slate base tone (never pitch black) */
   position: absolute;
   top: 0;
   left: 0;
@@ -459,9 +459,21 @@ html, body {
 #field-map .leaflet-tile {
   background: transparent !important;
   image-rendering: auto !important;
+  margin: -0.5px !important;
+  padding: 0.5px !important;
+  box-sizing: content-box !important;
   border: none !important;
   box-shadow: none !important;
-  filter: none !important; /* Explicitly enforce zero blur */
+  filter: none !important;
+}
+
+/* Smooth Google-Maps-style progressive fade-in for HD detail tiles over the instant base underlay */
+#field-map .dicklum-hd-tile img.leaflet-tile {
+  opacity: 0;
+  transition: opacity 0.14s ease-out;
+}
+#field-map .dicklum-hd-tile img.leaflet-tile.hd-ready {
+  opacity: 1 !important;
 }
 
 #field-map .leaflet-tile-container {

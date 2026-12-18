@@ -6,7 +6,7 @@
  * - Automatic background silent updates when internet is available (zero data loss; IndexedDB is never touched)
  */
 
-const CACHE_VERSION = '59';
+const CACHE_VERSION = '60';
 const CACHE_NAME = `dicklum-water-ai-v${CACHE_VERSION}`;
 const OTA_OVERRIDE_CACHE = 'dicklum-ota-override-v1';
 const TILE_CACHE_NAME = 'dicklum-tiles-cache-v3';
@@ -304,15 +304,10 @@ self.addEventListener('fetch', (e) => {
           return directMatch;
         }
 
-        // 1C. Check legacy v1 tile cache if present
-        const legacyCache = await caches.open('dicklum-tiles-cache-v1');
-        const legacyMatch = await legacyCache.match(e.request);
-        if (legacyMatch && (e.request.mode !== 'cors' || legacyMatch.type !== 'opaque')) {
-          return legacyMatch;
-        }
-
-        // 1D. Check IndexedDB (`dicklum_offline_maps`) for user-downloaded offline map packs
-        if (tileDesc) {
+        // 1C. When offline, check IndexedDB (`dicklum_offline_maps`) for user-downloaded offline map packs
+        // (When online, offlineTileEngine already checks IDB/vault so skipping avoids redundant open/tx latency)
+        const isOffline = typeof self.navigator !== 'undefined' && self.navigator.onLine === false;
+        if (tileDesc && isOffline) {
           const idbBlob = await getTileBlobFromIndexedDB(tileDesc.idbKey);
           if (idbBlob) {
             const contentType = tileDesc.ext === 'png' ? 'image/png' : 'image/jpeg';

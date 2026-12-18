@@ -314,7 +314,7 @@ class OfflineTileEngine {
               resolve(val);
             }
           };
-          const timer = setTimeout(() => finish(null), 180);
+          const timer = setTimeout(() => finish(null), 60);
           try {
             const tx = this.db.transaction('tiles', 'readonly');
             const store = tx.objectStore('tiles');
@@ -358,17 +358,16 @@ class OfflineTileEngine {
    * finds the highest-resolution saved satellite tile in the Native Vault / IndexedDB,
    * and crops/upscales the exact quadrant smoothly onto a 256x256 canvas so the map is NEVER blank or grid!
    */
-  async getParentOverzoomTile(layer, z, x, y) {
+  async getParentOverzoomTile(layer, z, x, y, allowCrossLayerStreets = true) {
     if (typeof document === 'undefined' || z <= 14) return null;
     const normLayer = (layer === 'hybrid') ? 'google_hybrid' : layer;
-    const cacheKey = `${normLayer}_${z}_${x}_${y}`;
+    const cacheKey = `${normLayer}_${z}_${x}_${y}_${allowCrossLayerStreets ? 1 : 0}`;
     if (this._overzoomCache.has(cacheKey)) {
       return this._overzoomCache.get(cacheKey);
     }
 
-    // Search primary layer first, then fall back to the 90 bundled Barangay Diclum street tiles (Z14-Z16)
-    // so zooming into Z17-Z22 offline shows real upscaled roads instead of a black screen!
-    const candidateLayers = (normLayer === 'streets') ? ['streets'] : [normLayer, 'streets'];
+    // Search primary layer first; optionally fall back to the 90 bundled street tiles (Z14-Z16)
+    const candidateLayers = (normLayer === 'streets' || !allowCrossLayerStreets) ? [normLayer] : [normLayer, 'streets'];
 
     for (const targetLayer of candidateLayers) {
       for (let dz = 1; dz <= 6; dz++) {
@@ -814,6 +813,10 @@ class OfflineTileEngine {
         const key = self.makeKey(normLayer, z, x, y);
 
         let finished = false;
+        const allowGridFallback = this.options.allowGridFallback !== false;
+        const markReady = () => {
+          if (!allowGridFallback) tile.classList.add('hd-ready');
+        };
         const finishTile = (err) => {
           if (finished) return;
           finished = true;
@@ -822,8 +825,9 @@ class OfflineTileEngine {
 
         // 1. Instant 0ms synchronous memory cache hit
         if (self.memoryCache && self.memoryCache.has(key)) {
+          markReady();
           tile.onload = () => finishTile(null);
-          tile.onerror = () => this._loadLiveOrFallback(tile, coords, finishTile);
+          tile.onerror = () => this._loadLiveOrFallback(tile, coords, finishTile, markReady);
           tile.src = self.memoryCache.get(key);
           return tile;
         }
@@ -834,8 +838,9 @@ class OfflineTileEngine {
             const nativeDataUrl = window.AndroidTileVault.getTileDataUrl(normLayer, Number(z), Number(x), Number(y));
             if (nativeDataUrl && nativeDataUrl.length > 100) {
               self._rememberInMemoryCache(key, nativeDataUrl);
+              markReady();
               tile.onload = () => finishTile(null);
-              tile.onerror = () => this._loadLiveOrFallback(tile, coords, finishTile);
+              tile.onerror = () => this._loadLiveOrFallback(tile, coords, finishTile, markReady);
               tile.src = nativeDataUrl;
               return tile;
             }
@@ -844,44 +849,59 @@ class OfflineTileEngine {
           } catch (_) {}
         }
 
-        // 2. Always check IndexedDB & verified bundled tiles FIRST (even when online!)
-        // This makes the map render in 1ms and saves 95%+ of mobile data in Barangay Diclum.
+        // 1C. 0ms synchronous fast-path when IndexedDB tile store is known empty
+        if (self._hasAnyIdbTiles === false) {
+          const bundledFast = self.getBundledTilePath(normLayer, z, x, y);
+          if (bundledFast) {
+            markReady();
+            tile.onload = () => finishTile(null);
+            tile.onerror = () => this._loadLiveOrFallback(tile, coords, finishTile, markReady);
+            tile.src = bundledFast;
+            return tile;
+          }
+          this._loadLiveOrFallback(tile, coords, finishTile, markReady);
+          return tile;
+        }
+
+        // 2. Check IndexedDB & verified bundled tiles FIRST (saves mobile data when offline pack is downloaded)
         self.getTileBlob(normLayer, z, x, y).then((cachedSrc) => {
           if (cachedSrc && typeof cachedSrc === 'string') {
+            markReady();
             tile.onload = () => finishTile(null);
-            tile.onerror = () => this._loadLiveOrFallback(tile, coords, finishTile);
+            tile.onerror = () => this._loadLiveOrFallback(tile, coords, finishTile, markReady);
             tile.src = cachedSrc;
             return;
           }
 
           // 3. Not in local cache yet -> try live network if online, otherwise instant offline fallback
-          this._loadLiveOrFallback(tile, coords, finishTile);
+          this._loadLiveOrFallback(tile, coords, finishTile, markReady);
         }).catch(() => {
-          this._loadLiveOrFallback(tile, coords, finishTile);
+          this._loadLiveOrFallback(tile, coords, finishTile, markReady);
         });
 
         return tile;
       },
 
-      _loadLiveOrFallback(tile, coords, finishTile) {
+      _loadLiveOrFallback(tile, coords, finishTile, markReady) {
         const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
         if (!isOnline) {
-          this._handleOfflineFallback(tile, coords, finishTile);
+          this._handleOfflineFallback(tile, coords, finishTile, markReady);
           return;
         }
 
         const liveSrc = this.getTileUrl(coords);
         let timedOut = false;
 
-        // Fast 4.5-second timeout so weak 3G/4G mobile data never leaves the map black
+        // Fast 3.0-second timeout so weak 3G/4G/5G mobile data never leaves the map black
         const networkTimeout = setTimeout(() => {
           timedOut = true;
-          this._handleOfflineFallback(tile, coords, finishTile);
-        }, 4500);
+          this._handleOfflineFallback(tile, coords, finishTile, markReady);
+        }, 3000);
 
         tile.onload = () => {
           if (timedOut) return;
           clearTimeout(networkTimeout);
+          if (markReady) markReady();
           finishTile(null);
           // Non-blocking background persistence (never blocks Android WebView JS thread!)
           self._enqueueBackgroundSave(normLayer, coords.z, coords.x, coords.y, liveSrc);
@@ -890,26 +910,26 @@ class OfflineTileEngine {
         tile.onerror = () => {
           if (timedOut) return;
           clearTimeout(networkTimeout);
-          this._handleOfflineFallback(tile, coords, finishTile);
+          this._handleOfflineFallback(tile, coords, finishTile, markReady);
         };
 
         tile.src = liveSrc;
       },
 
-      _handleOfflineFallback(tile, coords, finishTile) {
+      _handleOfflineFallback(tile, coords, finishTile, markReady) {
         const z = coords.z;
         const x = coords.x;
         const y = coords.y;
 
-        // Fallback Step 1: If online and primary server failed (e.g. Google mt0 throttled), try secondary satellite server (ESRI)
+        // Fallback Step 1: If online and primary server failed, try secondary satellite server (ESRI)
         const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
         if (isOnline && fallbackUrl && !tile._hasTriedSecondary && z <= 19) {
           tile._hasTriedSecondary = true;
           let timedOut2 = false;
           const timer2 = setTimeout(() => {
             timedOut2 = true;
-            this._applyLocalBundledOrGridFallback(tile, coords, finishTile);
-          }, 3500);
+            this._applyLocalBundledOrGridFallback(tile, coords, finishTile, markReady);
+          }, 2500);
 
           const secondarySrc = fallbackUrl
             .replace('{s}', ['0', '1', '2', '3'][(x + y) % 4])
@@ -920,85 +940,92 @@ class OfflineTileEngine {
           tile.onload = () => {
             if (timedOut2) return;
             clearTimeout(timer2);
+            if (markReady) markReady();
             finishTile(null);
             self._enqueueBackgroundSave(normLayer, z, x, y, secondarySrc);
           };
           tile.onerror = () => {
             if (timedOut2) return;
             clearTimeout(timer2);
-            this._applyLocalBundledOrGridFallback(tile, coords, finishTile);
+            this._applyLocalBundledOrGridFallback(tile, coords, finishTile, markReady);
           };
           tile.src = secondarySrc;
           return;
         }
 
-        this._applyLocalBundledOrGridFallback(tile, coords, finishTile);
+        this._applyLocalBundledOrGridFallback(tile, coords, finishTile, markReady);
       },
 
-      _applyLocalBundledOrGridFallback(tile, coords, finishTile) {
+      _applyLocalBundledOrGridFallback(tile, coords, finishTile, markReady) {
         const z = coords.z;
         const x = coords.x;
         const y = coords.y;
+        const allowGridFallback = this.options.allowGridFallback !== false;
 
-        // Fallback Step 2: Zero-Blur Parent-Tile Overzoom from Native Vault / IndexedDB!
-        // If zoomed into Z18-Z22 offline, smoothly crop & upscale the highest-resolution saved satellite parent tile
-        // so the map stays razor-sharp like Google Maps with ZERO blank or dark grid tiles!
-        if (!tile._hasTriedParentOverzoom && z >= 15) {
-          tile._hasTriedParentOverzoom = true;
-          self.getParentOverzoomTile(normLayer, z, x, y).then((overzoomDataUrl) => {
-            if (overzoomDataUrl) {
-              tile.onload = () => finishTile(null);
-              tile.onerror = () => this._applyLocalBundledOrGridFallback(tile, coords, finishTile);
-              tile.src = overzoomDataUrl;
-              return;
-            }
-            this._applyLocalBundledOrGridFallback(tile, coords, finishTile);
-          }).catch(() => {
-            this._applyLocalBundledOrGridFallback(tile, coords, finishTile);
-          });
+        // On HD detail overlay (Layer 2), ONLY show same-layer satellite overzoom if cached;
+        // otherwise keep transparent so the seamless base underlay (Layer 1) stays visible with zero black/grid square boxes!
+        if (!allowGridFallback) {
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          if (!isOnline && !tile._hasTriedParentOverzoom && z >= 16) {
+            tile._hasTriedParentOverzoom = true;
+            self.getParentOverzoomTile(normLayer, z, x, y, false).then((overzoomDataUrl) => {
+              if (overzoomDataUrl) {
+                tile.onload = () => { if (markReady) markReady(); finishTile(null); };
+                tile.onerror = () => { tile.style.display = 'none'; finishTile(null); };
+                tile.src = overzoomDataUrl;
+                return;
+              }
+              tile.style.display = 'none';
+              finishTile(null);
+            }).catch(() => {
+              tile.style.display = 'none';
+              finishTile(null);
+            });
+            return;
+          }
+          tile.style.display = 'none';
+          finishTile(null);
           return;
         }
 
-        // Fallback Step 3: Check if exact layer has a verified bundled tile
+        // Base underlay (Layer 1): check exact bundled tile first (1ms), then bundled streets (90 tiles), then overzoom, then slate grid
         const exactBundled = self.getBundledTilePath(normLayer, z, x, y);
         if (exactBundled && !tile._hasTriedExactBundled) {
           tile._hasTriedExactBundled = true;
           tile.onload = () => finishTile(null);
-          tile.onerror = () => this._applyLocalBundledOrGridFallback(tile, coords, finishTile);
+          tile.onerror = () => this._applyLocalBundledOrGridFallback(tile, coords, finishTile, markReady);
           tile.src = exactBundled;
           return;
         }
 
-        // Fallback Step 3: Cross-layer offline fallback!
-        // We have 90 bundled Barangay Diclum tiles in `assets/dicklum-tiles/streets/{14,15,16}/`
-        // covering the entire Barangay Diclum boundary. If satellite is unavailable offline at Z14-Z16,
-        // display the bundled Diclum street tile so the user sees all roads, rivers, and landmarks!
         const bundledStreet = self.getBundledTilePath('streets', z, x, y);
         if (bundledStreet && !tile._hasTriedBundledStreet) {
           tile._hasTriedBundledStreet = true;
           tile.onload = () => finishTile(null);
-          tile.onerror = () => this._applyLocalBundledOrGridFallback(tile, coords, finishTile);
+          tile.onerror = () => this._applyLocalBundledOrGridFallback(tile, coords, finishTile, markReady);
           tile.src = bundledStreet;
           return;
         }
 
-        // Fallback Step 4: If zoomed in past Z16 (e.g. Z17-Z22) while offline, let Leaflet upscale the loaded Z16 parent tile
-        // OR if no parent tile is loaded, render the tactical Diclum Blueprint Grid tile so the screen is NEVER black.
-        if (z > 16) {
-          // Returning an error on Z17+ tells Leaflet to retain & upscale the crisp Z16 tile underneath
-          // while keeping our dark blueprint canvas visible if no parent exists.
-          const gridUrl = self.getSyntheticOfflineTileDataUrl(z, x, y);
-          if (gridUrl && !tile._hasTriedGrid) {
-            tile._hasTriedGrid = true;
-            tile.onload = () => finishTile(null);
-            tile.onerror = () => finishTile(null);
-            tile.src = gridUrl;
-            return;
-          }
+        if (!tile._hasTriedParentOverzoom && z >= 15) {
+          tile._hasTriedParentOverzoom = true;
+          self.getParentOverzoomTile(normLayer, z, x, y, true).then((overzoomDataUrl) => {
+            if (overzoomDataUrl) {
+              tile.onload = () => finishTile(null);
+              tile.onerror = () => this._applyLocalBundledOrGridFallback(tile, coords, finishTile, markReady);
+              tile.src = overzoomDataUrl;
+              return;
+            }
+            this._applyLocalBundledOrGridFallback(tile, coords, finishTile, markReady);
+          }).catch(() => {
+            this._applyLocalBundledOrGridFallback(tile, coords, finishTile, markReady);
+          });
+          return;
         }
 
         const gridUrl = self.getSyntheticOfflineTileDataUrl(z, x, y);
-        if (gridUrl) {
+        if (gridUrl && !tile._hasTriedGrid) {
+          tile._hasTriedGrid = true;
           tile.onload = () => finishTile(null);
           tile.onerror = () => finishTile(null);
           tile.src = gridUrl;

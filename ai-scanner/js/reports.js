@@ -58,17 +58,33 @@ class ReportsEngine {
       return false;
     };
 
+    const normZone = (z) => String(z || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const targetZoneNorm = (zone && zone !== 'ALL') ? normZone(zone) : '';
+
+    // O(1) lookup maps (avoids O(N^2) .find() scans across 800+ consumers/bills)
+    const consumerById = new Map();
+    for (const c of (consumers || [])) {
+      if (c && c.id != null) consumerById.set(c.id, c);
+    }
+    const meterById = new Map();
+    const meterByConsumerId = new Map();
+    for (const m of (meters || [])) {
+      if (!m) continue;
+      if (m.id != null) meterById.set(m.id, m);
+      if (m.consumerId != null && !meterByConsumerId.has(m.consumerId)) meterByConsumerId.set(m.consumerId, m);
+    }
+
     // Build unified rows combining bills and readings so every reading from Previous -> Current is listed
     const rows = [];
     const seenReadingIds = new Set();
 
     // 1. From Bills (which include reading + computed bill amount)
     for (const b of (bills || [])) {
-      const consumer = (consumers || []).find(c => c.id === b.consumerId);
-      const meter = (meters || []).find(m => m.id === b.meterId || (consumer && m.consumerId === consumer.id));
+      const consumer = consumerById.get(b.consumerId);
+      const meter = meterById.get(b.meterId) || (consumer ? meterByConsumerId.get(consumer.id) : null);
       const rowZone = (consumer && consumer.zone) || (meter && meter.zone) || 'Zone 1';
 
-      if (zone && zone !== 'ALL' && rowZone !== zone) continue;
+      if (targetZoneNorm && normZone(rowZone) !== targetZoneNorm) continue;
       if (consumerId && b.consumerId !== consumerId) continue;
 
       const dateVal = b.createdAt || b.readingDate || b.billDate;
@@ -89,7 +105,7 @@ class ReportsEngine {
         billingPeriod: b.billingPeriod || activeBillingPeriod || 'Current Period',
         previousReading: Number(b.previousReading ?? 0),
         currentReading: Number(b.currentReading ?? 0),
-        consumption: Number(b.consumption ?? Math.max(0, Number(b.currentReading || 0) - Number(b.previousReading || 0))),
+        consumption: Number(b.consumption ?? Math.max(0, Math.round((Number(b.currentReading || 0) - Number(b.previousReading || 0)) * 1000) / 1000)),
         totalAmountDue: Number(b.totalAmountDue ?? 100),
         amountPaid: Number(b.amountPaid ?? 0),
         paymentStatus: b.paymentStatus || 'UNPAID'
@@ -97,13 +113,14 @@ class ReportsEngine {
     }
 
     // 2. Any standalone readings not already represented in bills
+    const savedTariff = (typeof window !== 'undefined' && window.app && window.app.cachedSettings && window.app.cachedSettings.tariff) || null;
     for (const r of (readings || [])) {
       if (seenReadingIds.has(r.id)) continue;
-      const consumer = (consumers || []).find(c => c.id === r.consumerId);
-      const meter = (meters || []).find(m => m.id === r.meterId || (consumer && m.consumerId === consumer.id));
+      const consumer = consumerById.get(r.consumerId);
+      const meter = meterById.get(r.meterId) || (consumer ? meterByConsumerId.get(consumer.id) : null);
       const rowZone = (consumer && consumer.zone) || (meter && meter.zone) || 'Zone 1';
 
-      if (zone && zone !== 'ALL' && rowZone !== zone) continue;
+      if (targetZoneNorm && normZone(rowZone) !== targetZoneNorm) continue;
       if (consumerId && r.consumerId !== consumerId) continue;
 
       const dateVal = r.readingDate || r.createdAt;
@@ -112,9 +129,24 @@ class ReportsEngine {
 
       const prev = Number(r.previousReading ?? 0);
       const curr = Number(r.currentReading ?? 0);
-      const cons = Number(r.consumption ?? Math.max(0, curr - prev));
-      const excess = Math.max(0, cons - 10);
-      const estBill = cons <= 0 ? 0.00 : (100 + excess * 15);
+      const cons = Number(r.consumption ?? Math.max(0, Math.round((curr - prev) * 1000) / 1000));
+      let estBill = 0.00;
+      if (cons > 0) {
+        if (typeof window !== 'undefined' && window.billingEngine && typeof window.billingEngine.calculate === 'function') {
+          try {
+            const tariff = Object.assign({}, savedTariff || {}, {
+              minimumCharge: Number(savedTariff && (savedTariff.minimumCharge ?? savedTariff.minimumChargePesos)) || 100.00,
+              minimumAllowance: Number(savedTariff && (savedTariff.minimumAllowance ?? savedTariff.minimumCoverageM3)) || 10,
+              excessRate: Number(savedTariff && (savedTariff.excessRate ?? savedTariff.excessPerM3Pesos)) || 15.00
+            });
+            estBill = Number(window.billingEngine.calculate(prev, curr, tariff).totalAmountDue) || 0;
+          } catch (_) {
+            estBill = 100 + Math.max(0, cons - 10) * 15;
+          }
+        } else {
+          estBill = 100 + Math.max(0, cons - 10) * 15;
+        }
+      }
 
       rows.push({
         id: r.id,
@@ -135,16 +167,21 @@ class ReportsEngine {
       });
     }
 
-    // 3. If filtering by Zone or Consumer and there are registered consumers in that zone who have an initial reading but no bill yet in 'all' mode
-    if (rows.length === 0 && periodMode === 'all') {
+    // 3. Include registered consumers with no bill/reading yet when in 'all' mode (or created/cut-off today in 'today' mode)
+    if (rows.length === 0 && (periodMode === 'all' || periodMode === 'today')) {
       const targetConsumers = (consumers || []).filter(c => {
+        if (!c) return false;
         if (consumerId && c.id !== consumerId) return false;
-        if (zone && zone !== 'ALL' && c.zone !== zone) return false;
+        if (targetZoneNorm && normZone(c.zone) !== targetZoneNorm) return false;
+        if (periodMode === 'today') {
+          return isSameDay(c.createdAt) || isSameDay(c.updatedAt) || isSameDay(c.cutOffDate);
+        }
         return true;
       });
       for (const c of targetConsumers) {
-        const meter = (meters || []).find(m => m.consumerId === c.id);
+        const meter = meterByConsumerId.get(c.id);
         const initRdg = meter ? Number(meter.initialReading || 0) : 0;
+        const isCut = Boolean(c.isCutOff || c.status === 'Cut-Off' || c.status === 'Disconnected');
         rows.push({
           id: c.id,
           consumerId: c.id,
@@ -153,14 +190,14 @@ class ReportsEngine {
           meterNo: meter ? meter.meterNo : 'Unassigned',
           zone: c.zone || 'Zone 1',
           address: c.address || `${c.zone || 'Zone 1'}, Diclum`,
-          dateIso: c.createdAt || new Date().toISOString(),
+          dateIso: c.cutOffDate || c.updatedAt || c.createdAt || new Date().toISOString(),
           billingPeriod: activeBillingPeriod || 'Initial Registration',
           previousReading: initRdg,
           currentReading: initRdg,
           consumption: 0,
           totalAmountDue: 0.00,
           amountPaid: 0,
-          paymentStatus: 'REGISTERED'
+          paymentStatus: isCut ? 'CUT-OFF' : 'REGISTERED'
         });
       }
     }
@@ -181,7 +218,7 @@ class ReportsEngine {
       meters = [],
       bills = [],
       readings = [],
-      activeBillingPeriod = 'October 2026'
+      activeBillingPeriod = new Date().toLocaleString('en-US', { month: 'long', year: 'numeric' })
     } = opts;
 
     const rows = this.filterRecords({
@@ -338,7 +375,7 @@ class ReportsEngine {
       meters = [],
       bills = [],
       readings = [],
-      activeBillingPeriod = 'October 2026'
+      activeBillingPeriod = new Date().toLocaleString('en-US', { month: 'long', year: 'numeric' })
     } = opts;
 
     const rows = this.filterRecords({
@@ -363,10 +400,11 @@ class ReportsEngine {
       ? `${targetConsumer.name} (${targetConsumer.accountNo})`
       : (zone === 'ALL' ? 'All Zones (Zone 1 to Zone 4)' : zone);
 
+    const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     let totalVolume = 0;
     let totalBilled = 0;
 
-    const tableRows = rows.map((r, idx) => {
+    const tableRows = rows.length > 0 ? rows.map((r, idx) => {
       totalVolume += r.consumption;
       totalBilled += r.totalAmountDue;
       const d = new Date(r.dateIso);
@@ -376,20 +414,26 @@ class ReportsEngine {
       return `
         <tr>
           <td style="text-align:center; border:1px solid #CBD5E1; padding:6px;">${idx + 1}</td>
-          <td style="font-weight:bold; border:1px solid #CBD5E1; padding:6px;">${r.consumerName}</td>
-          <td style="border:1px solid #CBD5E1; padding:6px;">${r.accountNo}</td>
-          <td style="font-weight:bold; color:#1D4ED8; border:1px solid #CBD5E1; padding:6px;">${r.meterNo}</td>
-          <td style="border:1px solid #CBD5E1; padding:6px;">${r.zone}</td>
-          <td style="border:1px solid #CBD5E1; padding:6px;">${r.address}</td>
-          <td style="border:1px solid #CBD5E1; padding:6px;">${dateStr}</td>
+          <td style="font-weight:bold; border:1px solid #CBD5E1; padding:6px;">${escHtml(r.consumerName)}</td>
+          <td style="border:1px solid #CBD5E1; padding:6px;">${escHtml(r.accountNo)}</td>
+          <td style="font-weight:bold; color:#1D4ED8; border:1px solid #CBD5E1; padding:6px;">${escHtml(r.meterNo)}</td>
+          <td style="border:1px solid #CBD5E1; padding:6px;">${escHtml(r.zone)}</td>
+          <td style="border:1px solid #CBD5E1; padding:6px;">${escHtml(r.address)}</td>
+          <td style="border:1px solid #CBD5E1; padding:6px;">${escHtml(dateStr)}</td>
           <td style="text-align:right; border:1px solid #CBD5E1; padding:6px;">${r.previousReading}</td>
           <td style="text-align:right; font-weight:bold; border:1px solid #CBD5E1; padding:6px;">${r.currentReading}</td>
           <td style="text-align:right; font-weight:bold; color:#0F766E; border:1px solid #CBD5E1; padding:6px;">${r.consumption}</td>
           <td style="text-align:right; font-weight:bold; border:1px solid #CBD5E1; padding:6px;">${r.totalAmountDue.toFixed(2)}</td>
-          <td style="text-align:center; border:1px solid #CBD5E1; padding:6px;">${r.paymentStatus}</td>
+          <td style="text-align:center; border:1px solid #CBD5E1; padding:6px;">${escHtml(r.paymentStatus)}</td>
         </tr>
       `;
-    }).join('');
+    }).join('') : `
+      <tr>
+        <td colspan="12" style="text-align:center; color:#64748B; font-style:italic; padding:14px; border:1px solid #CBD5E1;">
+          No records found for filter: ${escHtml(periodLabel)}. Try selecting "This Month" or "All Records".
+        </td>
+      </tr>
+    `;
 
     const excelHtml = `
       <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
@@ -434,21 +478,34 @@ class ReportsEngine {
       </html>
     `;
 
+    const cleanScope = (targetConsumer ? targetConsumer.name : zone).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const datePart = new Date().toISOString().slice(0, 10);
+    const filename = `Dicklum_${cleanScope}_${periodMode}_${datePart}.xls`;
+
+    // Android APK: save directly into Downloads/DicklumWater/ via native bridge (WebView ignores blob: downloads)
+    if (typeof window !== 'undefined' && window.AndroidBackupBridge && typeof window.AndroidBackupBridge.saveFileToDownloads === 'function') {
+      try {
+        const rawRes = window.AndroidBackupBridge.saveFileToDownloads(filename, '\ufeff' + excelHtml, 'application/vnd.ms-excel;charset=utf-8', false);
+        const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+        if (parsed && parsed.ok) {
+          return { count: rows.length, filename, nativePath: parsed.path };
+        }
+      } catch (_) {}
+    }
+
     const blob = new Blob(['\ufeff', excelHtml], { type: 'application/vnd.ms-excel;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    const cleanScope = (targetConsumer ? targetConsumer.name : zone).replace(/[^a-zA-Z0-9_-]/g, '_');
-    const datePart = new Date().toISOString().slice(0, 10);
     a.href = url;
-    a.download = `Dicklum_${cleanScope}_${periodMode}_${datePart}.xls`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     setTimeout(() => {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-    }, 300);
+    }, 500);
 
-    return { count: rows.length, filename: a.download };
+    return { count: rows.length, filename };
   }
 
   /**

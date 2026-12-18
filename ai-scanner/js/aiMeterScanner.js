@@ -67,9 +67,8 @@ class OfflineAIMeterScanner {
 
   init() {
     this.bindEvents();
-    if (this.recognizer) {
-      setTimeout(() => this.recognizer.initOfflineWorker(), 500);
-    }
+    // Lazy-load Tesseract WASM worker inside openScannerModal() instead of 500ms after boot
+    // so Map/Records startup is instant and uses ~60MB less RAM when not scanning.
   }
 
   bindEvents() {
@@ -366,7 +365,7 @@ class OfflineAIMeterScanner {
       if (!this.isOpen) return;
       this.analysisInterval = setTimeout(async () => {
         if (!this.isOpen) return;
-        if (!this.simulationMode && !this.manualOverrideActive) {
+        if (!document.hidden && !this.simulationMode && !this.manualOverrideActive) {
           await this.performAIScan(false);
         }
         if (this.isOpen) {
@@ -455,7 +454,7 @@ class OfflineAIMeterScanner {
         if (qAssessment.isPhysicalDeterioration) {
           this.setGuideVisualState('unreadable');
           this.validator.evaluateFrame(null, this.getPreviousReadingBaseline(), allowSingleStill, { qualityAssessment: qAssessment });
-          if (this.autoCaptureEnabled || allowSingleStill) {
+          if (!this._pendingOriginalCapture && (this.autoCaptureEnabled || allowSingleStill)) {
             this._pendingOriginalCapture = await this.camera.captureOriginalStillBlob(video, simCanvas, 0.90);
           }
           this.updateGlassDiagnostic('MOSS_ALGAE', `⚠️ ${qAssessment.classification}: ${qAssessment.reason}`);
@@ -499,7 +498,7 @@ class OfflineAIMeterScanner {
         this.lastAiMetadata = null;
         this.clearDetectionOverlay();
         this.setGuideVisualState('unreadable');
-        if (this.autoCaptureEnabled || allowSingleStill) {
+        if (!this._pendingOriginalCapture && (this.autoCaptureEnabled || allowSingleStill)) {
           this._pendingOriginalCapture = await this.camera.captureOriginalStillBlob(video, simCanvas, 0.90);
         }
         this.updateGlassDiagnostic('MOSS_ALGAE', '⚠️ MOSS_ALGAE_DIRT: Heavy moss ("lumot") obstructing display — Save Image & Queue Inspection');
@@ -593,7 +592,7 @@ class OfflineAIMeterScanner {
         reason: evalRes.reason
       };
       this.updateQualityBadge(this.lastQualityAssessment);
-      if (this.autoCaptureEnabled || allowSingleStill) {
+      if (!this._pendingOriginalCapture && (this.autoCaptureEnabled || allowSingleStill)) {
         this._pendingOriginalCapture = await this.camera.captureOriginalStillBlob(video, simCanvas, 0.90);
       }
       this.detectedReadingStr = evalRes.reading || '';
@@ -635,9 +634,12 @@ class OfflineAIMeterScanner {
     }
 
     // Quality + Localization + Sequence + Multi-frame consistency PASSED!
-    // Capture unmodified full-frame original Blob for IndexedDB storage (Section 10)
-    if (this.autoCaptureEnabled || allowSingleStill || !this._pendingOriginalCapture) {
-      this._pendingOriginalCapture = await this.camera.captureOriginalStillBlob(video, simCanvas, 0.90);
+    // Capture unmodified full-frame original Blob once per locked reading (avoids re-encoding 1080p JPEG every 240ms)
+    if (this.detectedReadingStr && this.detectedReadingStr !== evalRes.reading) {
+      this._pendingOriginalCapture = null;
+    }
+    if (!this._pendingOriginalCapture && (this.autoCaptureEnabled || allowSingleStill)) {
+      this._pendingOriginalCapture = await this.camera.captureOriginalStillBlob(video, simCanvas, 0.88);
     }
 
     this.confidence = evalRes.confidence;
@@ -959,7 +961,17 @@ class OfflineAIMeterScanner {
         this.manualOverrideActive = false;
         this.performAIScan(true);
       };
+      img.onerror = () => {
+        if (window.app && typeof window.app.showToast === 'function') {
+          window.app.showToast('Could not read image file. Please select a valid JPG/PNG photo.', 2800);
+        }
+      };
       img.src = ev.target.result;
+    };
+    reader.onerror = () => {
+      if (window.app && typeof window.app.showToast === 'function') {
+        window.app.showToast('Failed to load selected photo file.', 2600);
+      }
     };
     reader.readAsDataURL(file);
   }
@@ -1028,21 +1040,28 @@ class OfflineAIMeterScanner {
     if (usagePreview) {
       const diff = hasReading ? (curr - prev) : 0;
       const usage = hasReading ? Math.max(0, Math.round(diff * 1000) / 1000) : 0;
-      let estDue = 0;
-      if (hasReading && typeof window !== 'undefined' && window.billingEngine) {
-        try {
-          const rawTariff = (window.app && window.app.cachedSettings && window.app.cachedSettings.tariff) || {};
-          const activeTariff = Object.assign({}, rawTariff, {
-            minimumCharge: Number(rawTariff.minimumCharge ?? rawTariff.minimumChargePesos) || 100.00,
-            minimumAllowance: Number(rawTariff.minimumAllowance ?? rawTariff.minimumCoverageM3) || 10,
-            excessRate: Number(rawTariff.excessRate ?? rawTariff.excessPerM3Pesos) || 15.00
-          });
-          estDue = window.billingEngine.calculate(prev, curr, activeTariff).totalAmountDue || 0;
-        } catch (_) {
-          estDue = usage === 0 ? 0 : (100 + Math.max(0, usage - 10) * 15);
+      let estDueLabel = '—';
+      if (hasReading && diff >= 0) {
+        if (typeof window !== 'undefined' && window.billingEngine) {
+          try {
+            const rawTariff = (window.app && window.app.cachedSettings && window.app.cachedSettings.tariff) || {};
+            const activeTariff = Object.assign({}, rawTariff, {
+              minimumCharge: Number(rawTariff.minimumCharge ?? rawTariff.minimumChargePesos) || 100.00,
+              minimumAllowance: Number(rawTariff.minimumAllowance ?? rawTariff.minimumCoverageM3) || 10,
+              excessRate: Number(rawTariff.excessRate ?? rawTariff.excessPerM3Pesos) || 15.00
+            });
+            const calc = window.billingEngine.calculate(prev, curr, activeTariff);
+            if (calc && typeof calc.totalAmountDue === 'number' && !isNaN(calc.totalAmountDue)) {
+              estDueLabel = `₱${calc.totalAmountDue.toFixed(0)}`;
+            }
+          } catch (_) {
+            estDueLabel = 'Check';
+          }
+        } else {
+          estDueLabel = usage === 0 ? '₱0' : `₱${(100 + Math.max(0, usage - 10) * 15).toFixed(0)}`;
         }
-      } else if (hasReading) {
-        estDue = usage === 0 ? 0 : (100 + Math.max(0, usage - 10) * 15);
+      } else if (hasReading && diff < 0) {
+        estDueLabel = 'Check';
       }
       usagePreview.innerHTML = `
         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 7px 6px; text-align: center;">
@@ -1060,7 +1079,7 @@ class OfflineAIMeterScanner {
           </div>
           <div>
             <div style="font-size: 8.5px; font-weight: 700; color: #34D399; text-transform: uppercase;">Est. Bill</div>
-            <div style="font-size: 12.5px; font-weight: 800; color: #34D399; font-family: var(--font-mono);">₱${estDue.toFixed(0)}</div>
+            <div style="font-size: 12.5px; font-weight: 800; color: #34D399; font-family: var(--font-mono);">${estDueLabel}</div>
           </div>
         </div>
       `;
@@ -1189,7 +1208,12 @@ class OfflineAIMeterScanner {
           inspectionStatus: initialStatus
         });
         savedImageId = imgRec ? imgRec.id : null;
-      } catch (_) {}
+      } catch (err) {
+        console.warn('Could not save unreadable meter image:', err);
+        if (window.app && typeof window.app.showToast === 'function') {
+          window.app.showToast(`Image save warning: ${err && err.message ? err.message : 'storage full'}`, 3000);
+        }
+      }
     }
 
     if (this.inspectionSvc) {
@@ -1210,7 +1234,12 @@ class OfflineAIMeterScanner {
           confidence: this.confidence || 0,
           aiReason: q.reason || 'Display unreadable — inspection required.'
         });
-      } catch (_) {}
+      } catch (err) {
+        console.warn('Could not create inspection queue record:', err);
+        if (window.app && typeof window.app.showToast === 'function') {
+          window.app.showToast(`Inspection queue warning: ${err && err.message ? err.message : 'database error'}`, 3000);
+        }
+      }
     }
 
     const notesInput = document.getElementById('rdg-notes-input');

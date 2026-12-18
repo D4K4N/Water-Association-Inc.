@@ -100,7 +100,7 @@ class WaterBillingApp {
       this.mapEngine = new MapEngineClass(mapContainer, {
         centerLat: seededRoute1 ? 8.37050 : 8.37055,
         centerLng: seededRoute1 ? 124.85212 : 124.85210,
-        zoom: seededRoute1 ? 18.0 : 17.5,
+        zoom: seededRoute1 ? 18 : 17,
         layer: 'google_hybrid'
       });
 
@@ -3962,7 +3962,12 @@ class WaterBillingApp {
 
     if (format === 'excel') {
       const res = window.reportsEngine.downloadExcelReport(opts);
-      this.showToast(`Downloaded Excel table: ${res.filename} (${res.count} row${res.count === 1 ? '' : 's'})`, 3200);
+      const locNote = res.nativePath ? ` → ${res.nativePath}` : '';
+      if (res.count === 0) {
+        this.showToast(`Excel saved (${res.filename}${locNote}) — 0 records for this filter. Try "All Records" or "This Month".`, 4200);
+      } else {
+        this.showToast(`Saved Excel: ${res.filename}${locNote} (${res.count} row${res.count === 1 ? '' : 's'})`, 3500);
+      }
       return;
     }
 
@@ -4004,11 +4009,15 @@ class WaterBillingApp {
       };
 
       const syncUrl = this.getOfficePcSyncEndpoint();
+      const upCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const upTimer = upCtrl ? setTimeout(() => upCtrl.abort(), 8000) : null;
       const resp = await fetch(syncUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: upCtrl ? upCtrl.signal : undefined
       });
+      if (upTimer) clearTimeout(upTimer);
 
       if (resp.ok) {
         const result = await resp.json();
@@ -4051,7 +4060,10 @@ class WaterBillingApp {
     const lastSyncEl = document.getElementById('pc-sync-last-timestamp');
     try {
       const syncUrl = this.getOfficePcSyncEndpoint();
-      const resp = await fetch(syncUrl, { method: 'GET' });
+      const pullCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const pullTimer = pullCtrl ? setTimeout(() => pullCtrl.abort(), 8000) : null;
+      const resp = await fetch(syncUrl, { method: 'GET', signal: pullCtrl ? pullCtrl.signal : undefined });
+      if (pullTimer) clearTimeout(pullTimer);
       if (!resp.ok) throw new Error(`Server status ${resp.status}`);
       const json = await resp.json();
       if (!json.success || !json.data) {
@@ -4106,7 +4118,7 @@ class WaterBillingApp {
   }
 
   async autoSyncToOfficePcSilent() {
-    if (!this._isLocalOfficeServer()) return;
+    if (!this._isLocalOfficeServer() || !navigator.onLine) return;
     try {
       const readings = await window.db.getAll('readings');
       const payload = {
@@ -4525,31 +4537,37 @@ class WaterBillingApp {
     if (mode === 'unlock' || mode === 'admin-verify') {
       if (!mainPin) return showErr('Please enter your Secret PIN.');
 
-      // 1. Try server-enforced login first
-      try {
-        const resp = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: mainPin })
-        });
-        if (resp.ok) {
-          const localHash = await this.hashPinLocal(mainPin);
-          localStorage.setItem('dicklum_pin_hash_v1', localHash);
-          sessionStorage.setItem('dicklum_admin_unlocked', 'true');
-          sessionStorage.setItem('dicklum_pin_unlocked_session', 'true');
-          document.getElementById('modal-security-pin-gate')?.classList.remove('active');
-          this.showToast('Admin Access Granted — Welcome!', 2200);
-          if (typeof this._pendingAdminCallback === 'function') {
-            const cb = this._pendingAdminCallback;
-            this._pendingAdminCallback = null;
-            cb();
+      // 1. Try server-enforced login first (only on reachable local Office PC server)
+      if (this._isLocalOfficeServer() && navigator.onLine) {
+        try {
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+          const resp = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pin: mainPin }),
+            signal: ctrl ? ctrl.signal : undefined
+          });
+          if (timer) clearTimeout(timer);
+          if (resp.ok) {
+            const localHash = await this.hashPinLocal(mainPin);
+            localStorage.setItem('dicklum_pin_hash_v1', localHash);
+            sessionStorage.setItem('dicklum_admin_unlocked', 'true');
+            sessionStorage.setItem('dicklum_pin_unlocked_session', 'true');
+            document.getElementById('modal-security-pin-gate')?.classList.remove('active');
+            this.showToast('Admin Access Granted — Welcome!', 2200);
+            if (typeof this._pendingAdminCallback === 'function') {
+              const cb = this._pendingAdminCallback;
+              this._pendingAdminCallback = null;
+              cb();
+            }
+            return;
+          } else if (resp.status === 401) {
+            return showErr('Incorrect PIN. Access denied.');
           }
-          return;
-        } else if (resp.status === 401) {
-          return showErr('Incorrect PIN. Access denied.');
+        } catch (_) {
+          // Fallback to local offline verification
         }
-      } catch (_) {
-        // Fallback to local offline verification
       }
 
       // 2. Local offline PIN verification
@@ -4582,19 +4600,25 @@ class WaterBillingApp {
     if (mode === 'change') {
       if (!currPin) return showErr('Please enter your current PIN.');
       let changedOnServer = false;
-      try {
-        const resp = await fetch('/api/auth/change-pin', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ currentPin: currPin, newPin: mainPin, hint })
-        });
-        if (resp.ok) {
-          changedOnServer = true;
-        } else if (resp.status === 401) {
-          return showErr('Current PIN is incorrect.');
+      if (this._isLocalOfficeServer() && navigator.onLine) {
+        try {
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+          const resp = await fetch('/api/auth/change-pin', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ currentPin: currPin, newPin: mainPin, hint }),
+            signal: ctrl ? ctrl.signal : undefined
+          });
+          if (timer) clearTimeout(timer);
+          if (resp.ok) {
+            changedOnServer = true;
+          } else if (resp.status === 401) {
+            return showErr('Current PIN is incorrect.');
+          }
+        } catch (_) {
+          // Offline fallback check
         }
-      } catch (_) {
-        // Offline fallback check
       }
 
       if (!changedOnServer) {
@@ -4606,14 +4630,20 @@ class WaterBillingApp {
       }
     } else {
       // First-time setup on server
-      try {
-        await fetch('/api/auth/setup', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: mainPin, hint })
-        });
-      } catch (_) {
-        // Saved locally below as well
+      if (this._isLocalOfficeServer() && navigator.onLine) {
+        try {
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+          await fetch('/api/auth/setup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pin: mainPin, hint }),
+            signal: ctrl ? ctrl.signal : undefined
+          });
+          if (timer) clearTimeout(timer);
+        } catch (_) {
+          // Saved locally below as well
+        }
       }
     }
 
@@ -4638,9 +4668,14 @@ class WaterBillingApp {
     }
     sessionStorage.removeItem('dicklum_pin_unlocked_session');
     sessionStorage.removeItem('dicklum_admin_unlocked');
-    try {
-      await fetch('/api/auth/logout', { method: 'POST' });
-    } catch (_) {}
+    if (this._isLocalOfficeServer() && navigator.onLine) {
+      try {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 2000) : null;
+        await fetch('/api/auth/logout', { method: 'POST', signal: ctrl ? ctrl.signal : undefined });
+        if (timer) clearTimeout(timer);
+      } catch (_) {}
+    }
     document.getElementById('modal-settings-burger')?.classList.remove('active');
     this.switchView('view-map');
     this.showToast('Application & Admin locked. Returning to Map.', 2200);

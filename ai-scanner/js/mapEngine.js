@@ -1758,8 +1758,11 @@ class FieldMapEngine {
           this._touchPrevAngle = currentAngle;
           this._touchTotalTwist += Math.abs(delta);
 
-          // Deadband of 1.2° prevents unintentional wobble during pure 2-finger pinch zoom
-          if (this._touchTotalTwist > 1.2 && Math.abs(delta) < 45) {
+          // Google-Maps-style 14° twist deadband when facing North prevents accidental tilt during pinch-zoom
+          const normB = ((this._targetBearing % 360) + 360) % 360;
+          const isFacingNorth = normB < 1 || normB > 359;
+          const twistThreshold = isFacingNorth ? 14.0 : 1.5;
+          if (this._touchTotalTwist > twistThreshold && Math.abs(delta) < 45) {
             this._targetBearing += delta;
             this._angularVelocity = 0.65 * delta + 0.35 * this._angularVelocity;
             this._startRotationLoop();

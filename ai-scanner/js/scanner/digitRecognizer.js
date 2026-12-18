@@ -1169,14 +1169,22 @@
         const base64 = await new Promise((resolve) => {
           const r = new FileReader();
           r.onload = () => resolve(String(r.result || '').split(',')[1] || '');
+          r.onerror = () => resolve('');
           r.readAsDataURL(blob);
         });
-        const endpoint = `https://detect.roboflow.com/${encodeURIComponent(config.modelId)}?api_key=${encodeURIComponent(config.apiKey)}&confidence=40&overlap=45`;
+        if (!base64) return null;
+        // Encode each path segment separately so "water-meter-monitoring/1" keeps its slash!
+        const safeModelPath = String(config.modelId).trim().replace(/^\/+|\/+$/g, '').split('/').map(encodeURIComponent).join('/');
+        const endpoint = `https://detect.roboflow.com/${safeModelPath}?api_key=${encodeURIComponent(config.apiKey)}&confidence=40&overlap=45`;
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
         const resp = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: base64
+          body: base64,
+          signal: ctrl ? ctrl.signal : undefined
         });
+        if (timer) clearTimeout(timer);
         if (!resp.ok) return null;
         const data = await resp.json();
         if (!data || !Array.isArray(data.predictions)) return null;

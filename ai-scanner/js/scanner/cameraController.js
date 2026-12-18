@@ -226,13 +226,26 @@
      * into ephemeral in-memory canvas buffers. Never runs OCR outside the guide ROI.
      */
     captureGuidedRoiFrame(videoEl, simCanvas, wrapEl = null, guideEl = null, roiTargetW = 360) {
-      const frames = this.captureAnalysisAndFullFrames(videoEl, simCanvas, 480);
-      if (!frames) return null;
+      let source = null;
+      let fullW = 0;
+      let fullH = 0;
+      if (simCanvas && simCanvas.style.display !== 'none' && simCanvas.width > 0) {
+        source = simCanvas;
+        fullW = simCanvas.width;
+        fullH = simCanvas.height;
+      } else if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+        source = videoEl;
+        fullW = videoEl.videoWidth;
+        fullH = videoEl.videoHeight;
+      } else {
+        return null;
+      }
 
-      const { fullCanvas, fullW, fullH, analysisW, analysisH } = frames;
+      const analysisW = 480;
+      const analysisH = Math.max(1, Math.round(fullH * (analysisW / Math.max(1, fullW))));
       const roiFullRect = this.computeGuideRectInSource(fullW, fullH, wrapEl, guideEl);
 
-      // Crop STRICTLY the guided ROI at normalized width (high crispness, fast on Android)
+      // Crop STRICTLY the guided ROI directly from source (skips 2 unnecessary 1080p full-frame copies per tick!)
       const roiW = Math.max(160, roiTargetW);
       const roiH = Math.max(48, Math.round(roiFullRect.h * (roiW / Math.max(1, roiFullRect.w))));
       if (!this._roiCanvas) this._roiCanvas = document.createElement('canvas');
@@ -243,7 +256,7 @@
       const roiCtx = this._roiCanvas.getContext('2d', { willReadFrequently: true });
       roiCtx.imageSmoothingEnabled = true;
       roiCtx.drawImage(
-        fullCanvas,
+        source,
         roiFullRect.x, roiFullRect.y, roiFullRect.w, roiFullRect.h,
         0, 0, roiW, roiH
       );
@@ -262,7 +275,6 @@
         roiH,
         roiFullRect,
         roiNorm,
-        fullCanvas,
         fullW,
         fullH,
         analysisW,
@@ -290,13 +302,18 @@
       }
       if (!source || !w || !h) return null;
 
+      // Cap ultra-high-res 12MP camera captures to 1920px wide (crisp readable digits, ~150-250KB instead of 4MB)
+      const maxDim = 1920;
+      const scale = w > maxDim ? (maxDim / w) : 1;
+      const outW = Math.max(1, Math.round(w * scale));
+      const outH = Math.max(1, Math.round(h * scale));
       if (!this._fullCanvas) this._fullCanvas = document.createElement('canvas');
-      if (this._fullCanvas.width !== w || this._fullCanvas.height !== h) {
-        this._fullCanvas.width = w;
-        this._fullCanvas.height = h;
+      if (this._fullCanvas.width !== outW || this._fullCanvas.height !== outH) {
+        this._fullCanvas.width = outW;
+        this._fullCanvas.height = outH;
       }
       const ctx = this._fullCanvas.getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(source, 0, 0, w, h);
+      ctx.drawImage(source, 0, 0, outW, outH);
 
       const blob = await new Promise((resolve) => {
         if (typeof this._fullCanvas.toBlob === 'function') {
@@ -311,8 +328,8 @@
         blob,
         mimeType: blob.type || 'image/jpeg',
         byteSize: blob.size || 0,
-        width: w,
-        height: h,
+        width: outW,
+        height: outH,
         capturedAt: new Date().toISOString()
       };
     }

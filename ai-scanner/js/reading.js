@@ -107,7 +107,7 @@ class ReadingModule {
 
     const prev = Number(previousReading);
     const curr = Number(currentReading);
-    const consumption = (curr - prev < 0 && isRolloverOverride) ? 0 : (curr - prev);
+    const consumption = (curr - prev < 0 && isRolloverOverride) ? 0 : Math.round((curr - prev) * 1000) / 1000;
 
     // Save Reading record
     const readingId = `r-${consumerId}-${billingPeriod}-${Date.now().toString().slice(-4)}`;

@@ -12,19 +12,31 @@ class BackupEngine {
     try {
       const dump = await window.db.dumpAllData();
       const jsonString = JSON.stringify(dump, null, 2);
-      const blob = new Blob([jsonString], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-
       const now = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       const filename = `dicklum-water-backup-${now}.json`;
 
+      // Android APK: save directly into Downloads/DicklumWater/ via native bridge
+      if (typeof window !== 'undefined' && window.AndroidBackupBridge && typeof window.AndroidBackupBridge.saveJsonToDownloads === 'function') {
+        try {
+          const rawRes = window.AndroidBackupBridge.saveJsonToDownloads(filename, jsonString);
+          const parsed = typeof rawRes === 'string' ? JSON.parse(rawRes) : rawRes;
+          if (parsed && parsed.ok) {
+            return { success: true, filename, nativePath: parsed.path, timestamp: dump.exportedAt };
+          }
+        } catch (_) {}
+      }
+
+      const blob = new Blob([jsonString], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = filename;
       document.body.appendChild(a);
       a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      setTimeout(() => {
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }, 500);
 
       return { success: true, filename, timestamp: dump.exportedAt };
     } catch (err) {

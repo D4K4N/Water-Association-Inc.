@@ -11,9 +11,9 @@
 
 class DicklumOtaUpdater {
   constructor() {
-    this.localVersion = '6.0.0-AI';
-    this.localBuild = Math.max(Number(localStorage.getItem('dicklum_ai_ota_build_num')) || 0, 60);
-    this.cacheName = 'dicklum-water-ai-v60';
+    this.localVersion = '6.1.0-AI';
+    this.localBuild = Math.max(Number(localStorage.getItem('dicklum_ai_ota_build_num')) || 0, 61);
+    this.cacheName = 'dicklum-water-ai-v61';
     this.otaOverrideCache = 'dicklum-ota-override-v1';
     this.githubRepo = 'D4K4N/Water-Association-Inc.';
     this.githubBranch = 'ai-scanner';

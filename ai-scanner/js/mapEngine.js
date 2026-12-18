@@ -113,24 +113,51 @@ function createRobustTileLayer(layerKey, primaryUrl, options = {}, fallbackUrl =
   return layer;
 }
 
-// Available high-performance tile layer configurations (Google HD Dual-Layer Progressive, ESRI & Streets)
+// Available high-performance tile layer configurations (Google-Earth-style 3-Tier Pinned LOD Pyramid)
+// Tier 0 (locked Z14) + Tier 1 (locked Z16) are NEVER pruned by Leaflet during zoom in/out -> ZERO black edges!
+// Tier 2 (Z17-Z20) streams crisp 512x512 HD retina (scale=2) rooftops smoothly on top.
 const LAYER_PROVIDERS = {
   google_hybrid: {
     name: 'Satellite',
+    createOverviewLayer: () => createRobustTileLayer(
+      'google_hybrid',
+      'https://mt{s}.google.com/vt/lyrs=y&scale=2&x={x}&y={y}&z={z}',
+      {
+        subdomains: ['0', '1', '2', '3'],
+        minZoom: 12,
+        maxZoom: 22,
+        minNativeZoom: 14,
+        maxNativeZoom: 14, // Locked at Z14: Leaflet never prunes this layer during zoom in/out!
+        tileSize: 256,
+        updateWhenZooming: true,
+        updateWhenIdle: false,
+        updateInterval: 60,
+        keepBuffer: 8,
+        zIndex: 0,
+        allowGridFallback: true,
+        preferNetworkFast: true,
+        attribution: '© Google Maps'
+      },
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+    ),
     createBaseLayer: () => createRobustTileLayer(
       'google_hybrid',
       'https://mt{s}.google.com/vt/lyrs=y&scale=2&x={x}&y={y}&z={z}',
       {
         subdomains: ['0', '1', '2', '3'],
+        minZoom: 15,
         maxZoom: 22,
-        maxNativeZoom: 15, // 2-4 tiles cover the entire screen in <150ms — zero black boxes while zooming/panning!
+        minNativeZoom: 16,
+        maxNativeZoom: 16, // Locked at Z16 (scale=2 = effective Z17 sharpness): never pruned across Z15-Z22!
         tileSize: 256,
         updateWhenZooming: true,
         updateWhenIdle: false,
         updateInterval: 80,
         keepBuffer: 4,
         zIndex: 1,
-        allowGridFallback: true,
+        allowGridFallback: false,
+        preferNetworkFast: true,
+        className: 'dicklum-hd-tile',
         attribution: '© Google Maps'
       },
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
@@ -140,16 +167,17 @@ const LAYER_PROVIDERS = {
       'https://mt{s}.google.com/vt/lyrs=y&scale=2&x={x}&y={y}&z={z}',
       {
         subdomains: ['0', '1', '2', '3'],
+        minZoom: 17,
         maxZoom: 22,
-        maxNativeZoom: 20, // Crisp 512x512 HD retina Google satellite up to zoom 20!
-        minZoom: 16,
+        minNativeZoom: 17,
+        maxNativeZoom: 20, // Ultra-HD 512x512 retina rooftops fading smoothly over Tier 1!
         tileSize: 256,
         updateWhenZooming: false,
-        updateWhenIdle: false, // Stream tiles continuously while panning (Google Maps feel)
+        updateWhenIdle: false,
         updateInterval: 100,
         keepBuffer: 3,
         zIndex: 2,
-        allowGridFallback: false, // Never stamp dark/street squares over the live satellite base underlay
+        allowGridFallback: false,
         className: 'dicklum-hd-tile',
         attribution: '© Google Maps'
       },
@@ -158,23 +186,47 @@ const LAYER_PROVIDERS = {
   },
   hybrid: {
     name: 'Satellite',
+    createOverviewLayer: () => LAYER_PROVIDERS.google_hybrid.createOverviewLayer(),
     createBaseLayer: () => LAYER_PROVIDERS.google_hybrid.createBaseLayer(),
     createLayer: () => LAYER_PROVIDERS.google_hybrid.createLayer()
   },
   esri_satellite: {
     name: 'ESRI',
+    createOverviewLayer: () => createRobustTileLayer(
+      'esri_satellite',
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      {
+        minZoom: 12,
+        maxZoom: 22,
+        minNativeZoom: 14,
+        maxNativeZoom: 14,
+        tileSize: 256,
+        updateWhenZooming: true,
+        updateWhenIdle: false,
+        keepBuffer: 8,
+        zIndex: 0,
+        allowGridFallback: true,
+        preferNetworkFast: true,
+        attribution: '© Esri, Maxar, Earthstar Geographics'
+      },
+      'https://mt{s}.google.com/vt/lyrs=y&scale=2&x={x}&y={y}&z={z}'
+    ),
     createBaseLayer: () => createRobustTileLayer(
       'esri_satellite',
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       {
+        minZoom: 15,
         maxZoom: 22,
-        maxNativeZoom: 15,
+        minNativeZoom: 16,
+        maxNativeZoom: 16,
         tileSize: 256,
         updateWhenZooming: true,
         updateWhenIdle: false,
         keepBuffer: 4,
         zIndex: 1,
-        allowGridFallback: true,
+        allowGridFallback: false,
+        preferNetworkFast: true,
+        className: 'dicklum-hd-tile',
         attribution: '© Esri, Maxar, Earthstar Geographics'
       },
       'https://mt{s}.google.com/vt/lyrs=y&scale=2&x={x}&y={y}&z={z}'
@@ -183,9 +235,10 @@ const LAYER_PROVIDERS = {
       'esri_satellite',
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       {
+        minZoom: 17,
         maxZoom: 22,
+        minNativeZoom: 17,
         maxNativeZoom: 19,
-        minZoom: 16,
         tileSize: 256,
         updateWhenZooming: false,
         updateWhenIdle: false,
@@ -200,18 +253,40 @@ const LAYER_PROVIDERS = {
   },
   streets: {
     name: 'Streets',
+    createOverviewLayer: () => createRobustTileLayer(
+      'streets',
+      'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+      {
+        subdomains: ['a', 'b', 'c'],
+        minZoom: 12,
+        maxZoom: 22,
+        minNativeZoom: 14,
+        maxNativeZoom: 14,
+        updateWhenZooming: true,
+        updateWhenIdle: false,
+        keepBuffer: 8,
+        zIndex: 0,
+        allowGridFallback: true,
+        preferNetworkFast: true,
+        attribution: '© OpenStreetMap contributors'
+      }
+    ),
     createBaseLayer: () => createRobustTileLayer(
       'streets',
       'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
       {
         subdomains: ['a', 'b', 'c'],
+        minZoom: 15,
         maxZoom: 22,
-        maxNativeZoom: 15,
+        minNativeZoom: 16,
+        maxNativeZoom: 16,
         updateWhenZooming: true,
         updateWhenIdle: false,
         keepBuffer: 4,
         zIndex: 1,
-        allowGridFallback: true,
+        allowGridFallback: false,
+        preferNetworkFast: true,
+        className: 'dicklum-hd-tile',
         attribution: '© OpenStreetMap contributors'
       }
     ),
@@ -220,9 +295,10 @@ const LAYER_PROVIDERS = {
       'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
       {
         subdomains: ['a', 'b', 'c'],
+        minZoom: 17,
         maxZoom: 22,
+        minNativeZoom: 17,
         maxNativeZoom: 19,
-        minZoom: 16,
         updateWhenZooming: false,
         updateWhenIdle: false,
         keepBuffer: 3,
@@ -309,7 +385,7 @@ class FieldMapEngine {
     this._map = L.map(container, {
       center: [centerLat, centerLng],
       zoom: zoom,
-      minZoom: 13.5,
+      minZoom: 13,
       maxZoom: 22,
       maxBounds: DICLUM_MAX_BOUNDS,
       maxBoundsViscosity: 0.90,
@@ -427,6 +503,10 @@ class FieldMapEngine {
     const config = LAYER_PROVIDERS[layerKey] || LAYER_PROVIDERS.google_hybrid;
     this._currentLayerKey = layerKey;
 
+    if (this._overviewLayer) {
+      this._map.removeLayer(this._overviewLayer);
+      this._overviewLayer = null;
+    }
     if (this._baseUnderlayLayer) {
       this._map.removeLayer(this._baseUnderlayLayer);
       this._baseUnderlayLayer = null;
@@ -435,19 +515,24 @@ class FieldMapEngine {
       this._map.removeLayer(this._activeTileLayer);
     }
 
-    // 1. Instant seamless Z15 base underlay (fills 100% of screen in <150ms so zero black squares ever appear)
+    // Tier 0: Permanent locked Z14 overview (never pruned by Leaflet across Z12-Z22 -> zero black edges!)
+    if (typeof config.createOverviewLayer === 'function') {
+      this._overviewLayer = config.createOverviewLayer();
+      this._overviewLayer.addTo(this._map);
+      if (typeof this._overviewLayer.setZIndex === 'function') this._overviewLayer.setZIndex(0);
+    }
+
+    // Tier 1: Permanent locked Z16 mid-res base (never pruned across Z15-Z22)
     if (typeof config.createBaseLayer === 'function') {
       this._baseUnderlayLayer = config.createBaseLayer();
       this._baseUnderlayLayer.addTo(this._map);
-      this._baseUnderlayLayer.bringToBack();
+      if (typeof this._baseUnderlayLayer.setZIndex === 'function') this._baseUnderlayLayer.setZIndex(1);
     }
 
-    // 2. Crisp HD retina detail overlay (Z16-Z22) fades in smoothly on top
+    // Tier 2: Ultra-HD retina detail overlay (Z17-Z22) fades in smoothly on top
     this._activeTileLayer = config.createLayer();
     this._activeTileLayer.addTo(this._map);
-    if (!this._baseUnderlayLayer) {
-      this._activeTileLayer.bringToBack();
-    }
+    if (typeof this._activeTileLayer.setZIndex === 'function') this._activeTileLayer.setZIndex(2);
   }
 
   // ─── Barangay Diclum (Dicklum) Elastic Red Border Line & Focus Mask ───────

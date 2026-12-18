@@ -849,8 +849,10 @@ class OfflineTileEngine {
           } catch (_) {}
         }
 
-        // 1C. 0ms synchronous fast-path when IndexedDB tile store is known empty
-        if (self._hasAnyIdbTiles === false) {
+        // 1C. 0ms synchronous fast-path for locked overview/base tiers when online (or when IDB is known empty)
+        // Starts fetching the 4-6 base tiles at t=0ms without waiting for IndexedDB.open()!
+        const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+        if (self._hasAnyIdbTiles === false || (this.options.preferNetworkFast && isOnlineNow)) {
           const bundledFast = self.getBundledTilePath(normLayer, z, x, y);
           if (bundledFast) {
             markReady();

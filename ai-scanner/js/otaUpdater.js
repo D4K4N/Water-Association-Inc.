@@ -11,12 +11,12 @@
 
 class DicklumOtaUpdater {
   constructor() {
-    this.bundledBuild = 62;
-    this.localVersion = '6.2.0-AI';
+    this.bundledBuild = 63;
+    this.localVersion = '6.3.0-AI';
     const storedAiBuild = Number(this._safeGetLS('dicklum_ai_ota_build_num')) || 0;
     const storedLegacyBuild = Number(this._safeGetLS('dicklum_ota_build_num')) || 0;
     this.localBuild = Math.max(storedAiBuild, storedLegacyBuild, this.bundledBuild);
-    this.cacheName = 'dicklum-water-ai-v62';
+    this.cacheName = 'dicklum-water-ai-v63';
     this.otaOverrideCache = 'dicklum-ota-override-v1';
     this.githubRepo = 'D4K4N/Water-Association-Inc.';
     this.githubBranch = 'ai-scanner';

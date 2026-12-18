@@ -184,6 +184,9 @@ class OfflineAIMeterScanner {
         this.inferenceProvider = provSel.value || 'ON_DEVICE';
         try { localStorage.setItem('dicklum_ai_provider', this.inferenceProvider); } catch (_) {}
         if (rfBox) rfBox.classList.toggle('hidden', this.inferenceProvider !== 'ROBOFLOW_HOSTED');
+        if (this.inferenceProvider === 'ROBOFLOW_HOSTED' && !navigator.onLine && window.app && typeof window.app.showToast === 'function') {
+          window.app.showToast('You are offline — scanner will automatically use On-Device OCR until internet returns.', 3500);
+        }
         if (this.validator) this.validator.reset();
       });
     }

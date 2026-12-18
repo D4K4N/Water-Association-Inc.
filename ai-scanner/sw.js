@@ -6,7 +6,7 @@
  * - Automatic background silent updates when internet is available (zero data loss; IndexedDB is never touched)
  */
 
-const CACHE_VERSION = '55';
+const CACHE_VERSION = '56';
 const CACHE_NAME = `dicklum-water-ai-v${CACHE_VERSION}`;
 const OTA_OVERRIDE_CACHE = 'dicklum-ota-override-v1';
 const TILE_CACHE_NAME = 'dicklum-tiles-cache-v3';
@@ -52,10 +52,6 @@ const ASSETS_TO_CACHE = [
   './js/scanner/digitRecognizer.js',
   './js/scanner/readingValidator.js',
   './js/scanner/inspectionService.js',
-  './js/aiMeterScanner.js',
-  './js/scanner/meterDetector.js',
-  './js/scanner/digitRecognizer.js',
-  './js/scanner/readingValidator.js',
   './js/scanner/inferenceWorker.js',
   './js/aiMeterScanner.js',
   './js/otaUpdater.js',
@@ -73,11 +69,17 @@ function parseMapTileDescriptor(urlObj) {
   const host = urlObj.hostname.toLowerCase();
   const path = urlObj.pathname;
 
-  // 1. Google Satellite / Hybrid: https://mt0.google.com/vt/lyrs=y&x=13873&y=7808&z=14
+  // 1. Google Satellite / Hybrid: supports both /vt?lyrs=y&x=... and /vt/lyrs=y&x=...
   if (host.includes('google.com') && path.includes('/vt')) {
-    const x = urlObj.searchParams.get('x');
-    const y = urlObj.searchParams.get('y');
-    const z = urlObj.searchParams.get('z');
+    let x = urlObj.searchParams.get('x');
+    let y = urlObj.searchParams.get('y');
+    let z = urlObj.searchParams.get('z');
+    if (x === null || y === null || z === null) {
+      const mx = path.match(/[&/]x=(\d+)/);
+      const my = path.match(/[&/]y=(\d+)/);
+      const mz = path.match(/[&/]z=(\d+)/);
+      if (mx && my && mz) { x = mx[1]; y = my[1]; z = mz[1]; }
+    }
     if (x !== null && y !== null && z !== null) {
       return {
         layer: 'google_hybrid',
@@ -108,19 +110,23 @@ function parseMapTileDescriptor(urlObj) {
     }
   }
 
-  // 3. ESRI World Imagery: https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}
+  // 3. ESRI World Imagery + Reference Hybrid Overlays
   if (host.includes('arcgisonline.com')) {
     const m = path.match(/\/tile\/(\d+)\/(\d+)\/(\d+)$/i);
     if (m) {
       const [, z, y, x] = m;
+      const isLabels = path.includes('World_Boundaries_and_Places');
+      const isRoads = path.includes('World_Transportation');
+      const layer = isLabels ? 'esri_labels' : (isRoads ? 'esri_roads' : 'esri_satellite');
+      const ext = (isLabels || isRoads) ? 'png' : 'jpg';
       return {
-        layer: 'esri_satellite',
+        layer,
         z: Number(z),
         x: Number(x),
         y: Number(y),
-        ext: 'jpg',
-        canonicalUrl: `https://tile-cache.dicklum.local/esri_satellite/${z}/${x}/${y}.jpg`,
-        idbKey: `esri_satellite_${z}_${x}_${y}`
+        ext,
+        canonicalUrl: `https://tile-cache.dicklum.local/${layer}/${z}/${x}/${y}.${ext}`,
+        idbKey: `${layer}_${z}_${x}_${y}`
       };
     }
   }
@@ -134,13 +140,27 @@ function parseMapTileDescriptor(urlObj) {
 function getTileBlobFromIndexedDB(idbKey) {
   if (!idbKey || typeof indexedDB === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), 250);
     try {
       const req = indexedDB.open('dicklum_offline_maps', 1);
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains('tiles')) {
+          db.createObjectStore('tiles', { keyPath: 'key' });
+        }
+      };
       req.onsuccess = (e) => {
         const db = e.target.result;
         if (!db.objectStoreNames.contains('tiles')) {
           db.close();
-          return resolve(null);
+          clearTimeout(timer);
+          return finish(null);
         }
         try {
           const tx = db.transaction('tiles', 'readonly');
@@ -149,20 +169,31 @@ function getTileBlobFromIndexedDB(idbKey) {
           getReq.onsuccess = () => {
             const rec = getReq.result;
             db.close();
-            resolve(rec && rec.blob ? rec.blob : null);
+            clearTimeout(timer);
+            finish(rec && rec.blob ? rec.blob : null);
           };
           getReq.onerror = () => {
             db.close();
-            resolve(null);
+            clearTimeout(timer);
+            finish(null);
           };
         } catch (_) {
           db.close();
-          resolve(null);
+          clearTimeout(timer);
+          finish(null);
         }
       };
-      req.onerror = () => resolve(null);
+      req.onerror = () => {
+        clearTimeout(timer);
+        finish(null);
+      };
+      req.onblocked = () => {
+        clearTimeout(timer);
+        finish(null);
+      };
     } catch (_) {
-      resolve(null);
+      clearTimeout(timer);
+      finish(null);
     }
   });
 }
@@ -254,17 +285,23 @@ self.addEventListener('fetch', (e) => {
         // 1A. Check canonical tile cache key first (normalizes mt0..mt3 and lyrs=y vs lyrs=s,h)
         if (tileDesc) {
           const canonicalMatch = await tileCache.match(tileDesc.canonicalUrl);
-          if (canonicalMatch) return canonicalMatch;
+          if (canonicalMatch && (e.request.mode !== 'cors' || canonicalMatch.type !== 'opaque')) {
+            return canonicalMatch;
+          }
         }
 
         // 1B. Check exact request URL in tile cache
         const directMatch = await tileCache.match(e.request, { ignoreSearch: isBundledTilePath });
-        if (directMatch) return directMatch;
+        if (directMatch && (e.request.mode !== 'cors' || directMatch.type !== 'opaque')) {
+          return directMatch;
+        }
 
         // 1C. Check legacy v1 tile cache if present
         const legacyCache = await caches.open('dicklum-tiles-cache-v1');
         const legacyMatch = await legacyCache.match(e.request);
-        if (legacyMatch) return legacyMatch;
+        if (legacyMatch && (e.request.mode !== 'cors' || legacyMatch.type !== 'opaque')) {
+          return legacyMatch;
+        }
 
         // 1D. Check IndexedDB (`dicklum_offline_maps`) for user-downloaded offline map packs
         if (tileDesc) {
@@ -376,17 +413,20 @@ self.addEventListener('fetch', (e) => {
             } catch (_) {}
           }
 
-          try {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 1800);
-            const netResp = await fetch(e.request, { cache: 'no-cache', signal: controller.signal });
-            clearTimeout(timer);
-            if (netResp && netResp.ok) {
-              const copy = netResp.clone();
-              cache.put(e.request, copy).catch(() => {});
-              return netResp;
-            }
-          } catch (_) {}
+          // 0ms instant offline boot: skip network fetch immediately when browser reports offline
+          if (typeof self.navigator === 'undefined' || self.navigator.onLine !== false) {
+            try {
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), 1800);
+              const netResp = await fetch(e.request, { cache: 'no-cache', signal: controller.signal });
+              clearTimeout(timer);
+              if (netResp && netResp.ok) {
+                const copy = netResp.clone();
+                cache.put(e.request, copy).catch(() => {});
+                return netResp;
+              }
+            } catch (_) {}
+          }
           const fallback = await getCached();
           if (fallback) return fallback;
         }

@@ -159,8 +159,8 @@ class WaterBillingApp {
       console.warn('Security PIN Gate init warning:', err);
     }
 
-    // 8. Auto-start real-time GPS location & compass heading tracking
-    if (navigator.geolocation) {
+    // 8. Auto-start real-time GPS location & compass heading tracking (supports offline AndroidNativeGPS & browser Geolocation)
+    if (navigator.geolocation || (typeof window !== 'undefined' && window.AndroidNativeGPS && typeof window.AndroidNativeGPS.startGps === 'function')) {
       this.startRealtimeGps({ silent: true });
     }
 
@@ -1327,18 +1327,33 @@ class WaterBillingApp {
   _startCompassTracking() {
     if (this._compassListenerBound) return;
     this._compassListenerBound = true;
+    this._hasAbsoluteCompass = false;
+
+    this._onDeviceOrientationAbsolute = (e) => {
+      if (e.alpha === null || e.alpha === undefined || isNaN(e.alpha)) return;
+      this._hasAbsoluteCompass = true;
+      const screenAngle = (window.screen && window.screen.orientation && window.screen.orientation.angle)
+        || window.orientation
+        || 0;
+      const compassHeading = (360 - Number(e.alpha) + Number(screenAngle) + 360) % 360;
+      if (this.mapEngine) {
+        this.mapEngine.setUserHeading(compassHeading, true);
+      }
+    };
 
     this._onDeviceOrientation = (e) => {
+      // Never let relative non-absolute gyro readings fight true magnetic North!
+      if (this._hasAbsoluteCompass) return;
       let compassHeading = null;
       if (typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading)) {
         // iOS Safari hardware compass heading (0° = North, 90° = East)
         compassHeading = e.webkitCompassHeading;
-      } else if (e.alpha !== null && e.alpha !== undefined && !isNaN(e.alpha)) {
-        // Android / Chrome orientation alpha (counter-clockwise from North)
+      } else if (e.absolute === true && e.alpha !== null && e.alpha !== undefined && !isNaN(e.alpha)) {
+        // Android / Chrome absolute orientation alpha (counter-clockwise from North)
         const screenAngle = (window.screen && window.screen.orientation && window.screen.orientation.angle)
           || window.orientation
           || 0;
-        compassHeading = (360 - Number(e.alpha) + Number(screenAngle)) % 360;
+        compassHeading = (360 - Number(e.alpha) + Number(screenAngle) + 360) % 360;
       }
 
       if (compassHeading !== null && this.mapEngine) {
@@ -1347,7 +1362,7 @@ class WaterBillingApp {
     };
 
     if ('ondeviceorientationabsolute' in window) {
-      window.addEventListener('deviceorientationabsolute', this._onDeviceOrientation, true);
+      window.addEventListener('deviceorientationabsolute', this._onDeviceOrientationAbsolute, true);
     }
     window.addEventListener('deviceorientation', this._onDeviceOrientation, true);
   }
@@ -1355,14 +1370,18 @@ class WaterBillingApp {
   _stopCompassTracking() {
     if (!this._compassListenerBound) return;
     this._compassListenerBound = false;
+    this._hasAbsoluteCompass = false;
+    if (this._onDeviceOrientationAbsolute) {
+      window.removeEventListener('deviceorientationabsolute', this._onDeviceOrientationAbsolute, true);
+    }
     if (this._onDeviceOrientation) {
-      window.removeEventListener('deviceorientationabsolute', this._onDeviceOrientation, true);
       window.removeEventListener('deviceorientation', this._onDeviceOrientation, true);
     }
   }
 
   toggleRealtimeGps() {
-    if (!navigator.geolocation) {
+    const hasNativeGps = typeof window !== 'undefined' && window.AndroidNativeGPS && typeof window.AndroidNativeGPS.startGps === 'function';
+    if (!navigator.geolocation && !hasNativeGps) {
       alert('Geolocation is not supported by this browser/device.\n\nFor GPS to work:\n• Use Chrome or Safari on mobile\n• Access the app via HTTPS\n• Enable Location Services and "Precise Location" in device settings');
       return;
     }
@@ -1412,23 +1431,122 @@ class WaterBillingApp {
 
     this._startCompassTracking();
 
-    // Track whether we've centered on real device location and the best accuracy seen
+    // Track whether we've centered on real device location, best accuracy, and anti-jitter Kalman state
     this._gpsPannedOnce = false;
     this._bestGpsAccuracy = Infinity;
+    this._kalmanGps = null;
+    this._gpsOutlierCount = 0;
 
-    const handleGpsPosition = (pos) => {
-      const { latitude, longitude, accuracy, heading } = pos.coords;
+    const haversineM = (lat1, lon1, lat2, lon2) => {
+      const R = 6371000;
+      const p1 = lat1 * Math.PI / 180;
+      const p2 = lat2 * Math.PI / 180;
+      const dp = (lat2 - lat1) * Math.PI / 180;
+      const dl = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dp / 2) * Math.sin(dp / 2) +
+                Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
+
+    const smoothGps = (rawLat, rawLng, rawAcc, rawSpeed) => {
+      const acc = Math.max(2, Number(rawAcc) || 25);
+      const speed = (rawSpeed != null && !isNaN(rawSpeed) && rawSpeed >= 0) ? Number(rawSpeed) : null;
+      const now = Date.now();
+
+      // Initial cold fix (reject absurd >200m garbage)
+      if (!this._kalmanGps) {
+        if (acc > 200) return null;
+        this._kalmanGps = { lat: rawLat, lng: rawLng, variance: acc * acc, acc, ts: now };
+        this._gpsOutlierCount = 0;
+        return { lat: rawLat, lng: rawLng, acc };
+      }
+
+      const dtSec = Math.max(0.25, (now - this._kalmanGps.ts) / 1000);
+      const prevAcc = this._kalmanGps.acc || 25;
+
+      // 1. NEVER let a bad coarse fix (>45m) overwrite a good tight GPS lock (<=25m) within 15s!
+      if (dtSec < 15 && prevAcc <= 25 && acc > Math.max(45, prevAcc * 2.5)) {
+        return null;
+      }
+
+      // 2. If signal was completely lost for >25s, re-seed cleanly if accuracy is reasonable
+      if (dtSec > 25) {
+        if (acc > 100) return null;
+        this._kalmanGps = { lat: rawLat, lng: rawLng, variance: acc * acc, acc, ts: now };
+        this._gpsOutlierCount = 0;
+        return { lat: rawLat, lng: rawLng, acc };
+      }
+
+      const distM = haversineM(this._kalmanGps.lat, this._kalmanGps.lng, rawLat, rawLng);
+
+      // 3. Teleportation / Multipath Spike Guard:
+      // Reject sudden huge jumps unless accuracy is dramatically better OR 3 consecutive fixes agree
+      const maxPlausibleJump = Math.max(28, dtSec * 14);
+      const muchMoreAccurate = acc < (prevAcc * 0.45) && acc <= 20;
+      if (distM > maxPlausibleJump && !muchMoreAccurate) {
+        this._gpsOutlierCount = (this._gpsOutlierCount || 0) + 1;
+        if (this._gpsOutlierCount < 3) {
+          return null;
+        }
+        this._kalmanGps = { lat: rawLat, lng: rawLng, variance: acc * acc, acc, ts: now };
+        this._gpsOutlierCount = 0;
+        return { lat: rawLat, lng: rawLng, acc };
+      }
+      this._gpsOutlierCount = 0;
+
+      // 4. Stationary Dead-Zone (stops the blue circle from wandering in random directions when standing still!)
+      const isStationary = (speed !== null && speed < 0.55) || (distM < Math.max(2.5, Math.min(5.5, acc * 0.35)));
+      if (isStationary && !muchMoreAccurate) {
+        const gentleK = 0.08;
+        this._kalmanGps.lat = this._kalmanGps.lat + gentleK * (rawLat - this._kalmanGps.lat);
+        this._kalmanGps.lng = this._kalmanGps.lng + gentleK * (rawLng - this._kalmanGps.lng);
+        this._kalmanGps.acc = Math.min(prevAcc, acc);
+        this._kalmanGps.ts = now;
+        return { lat: this._kalmanGps.lat, lng: this._kalmanGps.lng, acc: this._kalmanGps.acc };
+      }
+
+      // 5. Walking / Moving Kalman Filter (responsive tracking with smooth anti-zigzag damping)
+      const q = dtSec * 1.6 * 1.6;
+      const predVar = this._kalmanGps.variance + q;
+      const k = Math.min(0.75, Math.max(0.18, predVar / (predVar + acc * acc)));
+      this._kalmanGps.lat = this._kalmanGps.lat + k * (rawLat - this._kalmanGps.lat);
+      this._kalmanGps.lng = this._kalmanGps.lng + k * (rawLng - this._kalmanGps.lng);
+      this._kalmanGps.variance = (1 - k) * predVar;
+      this._kalmanGps.acc = acc;
+      this._kalmanGps.ts = now;
+      return { lat: this._kalmanGps.lat, lng: this._kalmanGps.lng, acc };
+    };
+
+    const handleGpsPosition = (pos, extraMeta = null) => {
+      const coords = pos && pos.coords ? pos.coords : pos;
+      const rawLat = Number(coords.latitude ?? coords.lat);
+      const rawLng = Number(coords.longitude ?? coords.lng);
+      const accuracy = Number(coords.accuracy ?? 15);
+      const speed = coords.speed !== undefined ? coords.speed : (extraMeta && extraMeta.speed !== undefined ? extraMeta.speed : null);
+      // Only trust GPS course heading when walking (>= 0.8 m/s)
+      const heading = (coords.heading !== undefined && coords.heading !== null && (speed === null || speed >= 0.8)) ? coords.heading : null;
+      if (isNaN(rawLat) || isNaN(rawLng)) return;
+
+      const smoothed = smoothGps(rawLat, rawLng, accuracy, speed);
+      if (!smoothed) return; // Rejected inaccurate / multipath / cell-tower jump!
+      const latitude = smoothed.lat;
+      const longitude = smoothed.lng;
+      const satsUsed = extraMeta && typeof extraMeta.satellitesUsed === 'number' ? extraMeta.satellitesUsed : null;
+
+      try {
+        localStorage.setItem('dicklum_last_known_gps', JSON.stringify({ lat: latitude, lng: longitude, accuracy, ts: Date.now() }));
+      } catch (_) {}
 
       if (this.mapEngine) {
         // Update the GPS marker with real coordinates, accuracy circle, heading beam, and elastic Diclum border
         this.mapEngine.setUserGps(latitude, longitude, accuracy, heading);
 
-        // Only auto-center the camera when we have an acceptable fix (<= 60m)
-        if (accuracy <= 60) {
+        // Auto-center on the first real fix (even indoors up to 150m accuracy so the blue circle is immediately visible!)
+        if (accuracy <= 150) {
           if (!this._gpsPannedOnce) {
             this._gpsPannedOnce = true;
             this._bestGpsAccuracy = accuracy;
-            const targetZoom = accuracy <= 20 ? 19 : 18;
+            const targetZoom = accuracy <= 25 ? 19 : (accuracy <= 60 ? 18 : 17);
             this.mapEngine.panTo(latitude, longitude, targetZoom);
           } else if (accuracy < this._bestGpsAccuracy - 20) {
             this._bestGpsAccuracy = accuracy;
@@ -1439,27 +1557,89 @@ class WaterBillingApp {
 
       if (btn) {
         let accuracyStatus = '';
+        const satTag = satsUsed !== null && satsUsed > 0 ? ` • ${satsUsed}s` : '';
         if (accuracy <= 25) {
-          accuracyStatus = `● ±${Math.round(accuracy)}m`;
+          accuracyStatus = `● ±${Math.round(accuracy)}m${satTag}`;
         } else if (accuracy <= 60) {
-          accuracyStatus = `◉ ±${Math.round(accuracy)}m`;
+          accuracyStatus = `◉ ±${Math.round(accuracy)}m${satTag}`;
         } else {
-          accuracyStatus = `○ ±${Math.round(accuracy)}m`;
+          accuracyStatus = `○ ±${Math.round(accuracy)}m${satTag}`;
         }
         btn.innerHTML = `${window.AppIcons.crosshair()} ${accuracyStatus}`;
-        btn.title = `GPS Status:\nLat: ${latitude.toFixed(6)}\nLng: ${longitude.toFixed(6)}\nAccuracy: ±${Math.round(accuracy)}m${accuracy > 50 ? '\nTip: Move outdoors or turn ON "Precise Location" in phone settings for pinpoint accuracy.' : '\nHigh precision satellite lock.'}`;
+        btn.title = `Offline Satellite GNSS Status:\nLat: ${latitude.toFixed(6)}\nLng: ${longitude.toFixed(6)}\nAccuracy: ±${Math.round(accuracy)}m${satsUsed !== null ? `\nSatellites Locked: ${satsUsed}` : ''}${accuracy > 50 ? '\nTip: Move outdoors for clear sky satellite lock.' : '\nHigh precision pure-satellite lock (No Data Needed).'}`;
       }
 
       if (this.isRecordingRoute) {
         this.appendRoutePoint(latitude, longitude, accuracy);
       }
+
+      if (typeof this.updateNearestUnreadMeterCard === 'function') {
+        this.updateNearestUnreadMeterCard(latitude, longitude);
+      }
     };
 
-    // Immediate high-accuracy position probe + continuous real-time watchPosition stream
+    // PRIORITY 1: Native Android Hardware GNSS + Fused GPS Bridge (Works 100% Offline with Data OFF & Online!)
+    let receivedNativeFix = false;
+    if (typeof window !== 'undefined' && window.AndroidNativeGPS && typeof window.AndroidNativeGPS.startGps === 'function') {
+      window.__onNativeGpsFix = (fix) => {
+        if (!fix) return;
+        receivedNativeFix = true;
+        handleGpsPosition({
+          coords: {
+            latitude: fix.lat,
+            longitude: fix.lng,
+            accuracy: fix.accuracy,
+            heading: fix.heading,
+            speed: fix.speed
+          }
+        }, fix);
+      };
+      window.__onNativeGpsStatus = (st) => {
+        if (!st || receivedNativeFix) return;
+        if (st.state === 'gps_disabled') {
+          if (btn) btn.innerHTML = `${window.AppIcons.crosshair()} Location OFF`;
+          if (!silent && typeof this.showToast === 'function') this.showToast('Turn ON Location (GPS) in your phone Quick Settings!', 3500);
+        } else if (st.state === 'requesting_permission') {
+          if (btn) btn.innerHTML = `${window.AppIcons.crosshair()} Allow GPS...`;
+        } else if (st.state === 'searching_satellites' && btn) {
+          btn.innerHTML = `${window.AppIcons.crosshair()} GPS (${st.satellitesUsed}/${st.satellitesVisible}s)...`;
+        }
+      };
+      try {
+        window.AndroidNativeGPS.startGps();
+        this._nativeGpsRunning = true;
+        this.gpsWatchId = 'native-gnss';
+        const lastRaw = window.AndroidNativeGPS.getLastFix ? window.AndroidNativeGPS.getLastFix() : '';
+        if (lastRaw) {
+          try { window.__onNativeGpsFix(JSON.parse(lastRaw)); } catch (_) {}
+        }
+        // Safety net: if native bridge hasn't returned a fix after 2.5s, ALSO start WebView geolocation in parallel!
+        if (this._gpsFallbackTimer) clearTimeout(this._gpsFallbackTimer);
+        this._gpsFallbackTimer = setTimeout(() => {
+          if (!receivedNativeFix && this._nativeGpsRunning && navigator.geolocation) {
+            try {
+              navigator.geolocation.getCurrentPosition(handleGpsPosition, () => {}, {
+                enableHighAccuracy: true, timeout: 15000, maximumAge: 5000
+              });
+              this._webFallbackWatchId = navigator.geolocation.watchPosition(handleGpsPosition, () => {}, {
+                enableHighAccuracy: true, timeout: 25000, maximumAge: 3000
+              });
+            } catch (_) {}
+          }
+        }, 2500);
+        return;
+      } catch (nativeGpsErr) {
+        console.warn('AndroidNativeGPS fallback to browser geolocation:', nativeGpsErr);
+      }
+    }
+
+    if (!navigator.geolocation) return;
+
+    // PRIORITY 2: Standard Browser / PWA Geolocation API (Desktop & Mobile Chrome)
     navigator.geolocation.getCurrentPosition(handleGpsPosition, () => {}, {
       enableHighAccuracy: true,
       timeout: 12000,
-      maximumAge: 0
+      maximumAge: 5000
     });
 
     this.gpsWatchId = navigator.geolocation.watchPosition(
@@ -1494,16 +1674,31 @@ class WaterBillingApp {
       {
         enableHighAccuracy: true,
         timeout: 25000,
-        maximumAge: 0 // Always query hardware GPS, never accept stale cached coordinates
+        maximumAge: 3000
       }
     );
   }
 
   stopRealtimeGps() {
-    if (this.gpsWatchId !== null) {
-      navigator.geolocation.clearWatch(this.gpsWatchId);
-      this.gpsWatchId = null;
+    if (this._gpsFallbackTimer) {
+      clearTimeout(this._gpsFallbackTimer);
+      this._gpsFallbackTimer = null;
     }
+    if (this._webFallbackWatchId != null && navigator.geolocation) {
+      try { navigator.geolocation.clearWatch(this._webFallbackWatchId); } catch (_) {}
+      this._webFallbackWatchId = null;
+    }
+    if (this._nativeGpsRunning && typeof window !== 'undefined' && window.AndroidNativeGPS && typeof window.AndroidNativeGPS.stopGps === 'function') {
+      try { window.AndroidNativeGPS.stopGps(); } catch (_) {}
+      this._nativeGpsRunning = false;
+      window.__onNativeGpsFix = null;
+      window.__onNativeGpsStatus = null;
+    }
+    if (this.gpsWatchId !== null && this.gpsWatchId !== 'native-gnss' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(this.gpsWatchId);
+    }
+    this.gpsWatchId = null;
+    this._kalmanGps = null;
     this._stopCompassTracking();
     this._gpsPannedOnce = false;
     this._bestGpsAccuracy = Infinity;
@@ -3966,7 +4161,7 @@ class WaterBillingApp {
     let serverAuthenticated = false;
     let serverHint = '';
 
-    if (this._isLocalOfficeServer()) {
+    if (this._isLocalOfficeServer() && navigator.onLine) {
       try {
         const resp = await fetch('/api/auth/status');
         if (resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
@@ -6477,7 +6672,7 @@ class WaterBillingApp {
       });
     }
 
-    if (this._isLocalOfficeServer()) {
+    if (this._isLocalOfficeServer() && navigator.onLine) {
       fetch('/api/device-install-info')
         .then(r => r.ok ? r.json() : null)
         .then(info => {

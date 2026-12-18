@@ -9,8 +9,14 @@
   "orientation": "portrait",
   "icons": [
     {
-      "src": "./assets/logo.png",
-      "sizes": "192x192 512x512",
+      "src": "./assets/app-icon-ai-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/app-icon-ai.png",
+      "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
     }

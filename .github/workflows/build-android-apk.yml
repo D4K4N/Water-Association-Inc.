@@ -87,6 +87,15 @@ jobs:
           fi
           mkdir -p android/app/src/main/java/com/dicklum/waterbilling/ai
           cp ai-scanner/scripts/MainActivity.java android/app/src/main/java/com/dicklum/waterbilling/ai/MainActivity.java
+          # Apply dedicated AI-badged launcher icons (legacy, round & Android adaptive foreground)
+          cp -r ai-scanner/scripts/android-icons/mipmap-* android/app/src/main/res/
+          cat > android/app/src/main/res/values/ic_launcher_background.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#0A182E</color>
+          </resources>
+          EOF
+          sed -i 's/^          //' android/app/src/main/res/values/ic_launcher_background.xml
 
       - name: Compile Dicklum-Water-AI-Scanner.apk (AI Scanner App)
         working-directory: android

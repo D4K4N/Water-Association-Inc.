@@ -6,7 +6,7 @@
  * - Automatic background silent updates when internet is available (zero data loss; IndexedDB is never touched)
  */
 
-const CACHE_VERSION = '56';
+const CACHE_VERSION = '57';
 const CACHE_NAME = `dicklum-water-ai-v${CACHE_VERSION}`;
 const OTA_OVERRIDE_CACHE = 'dicklum-ota-override-v1';
 const TILE_CACHE_NAME = 'dicklum-tiles-cache-v3';
@@ -56,6 +56,8 @@ const ASSETS_TO_CACHE = [
   './js/aiMeterScanner.js',
   './js/otaUpdater.js',
   './js/app.js',
+  './assets/app-icon-ai.png',
+  './assets/app-icon-ai-192.png',
   './assets/logo.png',
   './assets/logo.svg',
   './assets/dicklum-tiles/manifest.json'

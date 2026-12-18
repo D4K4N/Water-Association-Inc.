@@ -1,9 +1,9 @@
 {
   "appName": "Dicklum Water AI — Smart Meter Scanner Edition",
-  "version": "5.8.0-AI",
-  "buildNumber": 58,
-  "cacheName": "dicklum-water-ai-v58",
-  "releasedAt": "2026-12-14T10:30:00+08:00",
+  "version": "5.9.0-AI",
+  "buildNumber": 59,
+  "cacheName": "dicklum-water-ai-v59",
+  "releasedAt": "2026-12-18T10:30:00+08:00",
   "githubRepo": "D4K4N/Water-Association-Inc.",
   "githubBranch": "ai-scanner",
   "apkDownloadUrl": "https://github.com/D4K4N/Water-Association-Inc./releases/latest/download/Dicklum-Water-AI-Scanner.apk",

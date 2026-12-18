@@ -11,9 +11,9 @@
 
 class DicklumOtaUpdater {
   constructor() {
-    this.localVersion = '5.8.0-AI';
-    this.localBuild = Number(localStorage.getItem('dicklum_ai_ota_build_num')) || 58;
-    this.cacheName = 'dicklum-water-ai-v58';
+    this.localVersion = '5.9.0-AI';
+    this.localBuild = Math.max(Number(localStorage.getItem('dicklum_ai_ota_build_num')) || 0, 59);
+    this.cacheName = 'dicklum-water-ai-v59';
     this.otaOverrideCache = 'dicklum-ota-override-v1';
     this.githubRepo = 'D4K4N/Water-Association-Inc.';
     this.githubBranch = 'ai-scanner';
@@ -56,7 +56,9 @@ class DicklumOtaUpdater {
       { local: './js/scanner/inferenceWorker.js', remote: 'js/scanner/inferenceWorker.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/aiMeterScanner.js', remote: 'js/aiMeterScanner.js', type: 'application/javascript; charset=utf-8' },
       { local: './js/otaUpdater.js', remote: 'js/otaUpdater.js', type: 'application/javascript; charset=utf-8' },
-      { local: './js/app.js', remote: 'js/app.js', type: 'application/javascript; charset=utf-8' }
+      { local: './js/app.js', remote: 'js/app.js', type: 'application/javascript; charset=utf-8' },
+      { local: './assets/app-icon-ai.png', remote: 'assets/app-icon-ai.png', type: 'image/png' },
+      { local: './assets/app-icon-ai-192.png', remote: 'assets/app-icon-ai-192.png', type: 'image/png' }
     ];
   }
 
@@ -180,21 +182,28 @@ class DicklumOtaUpdater {
       const remoteMeta = await resp.json();
       const remoteBuild = Number(remoteMeta.buildNumber) || 25;
       const remoteCommitTime = remoteMeta.releasedAt || '';
-      const lastSyncedTime = localStorage.getItem('dicklum_ota_released_at') || '';
+      const lastSyncedTime = localStorage.getItem('dicklum_ai_ota_released_at') || '';
 
       const hasNewerVersion = (remoteBuild > this.localBuild) ||
                               (remoteCommitTime && remoteCommitTime !== lastSyncedTime) ||
                               opts.force === true;
 
       if (hasNewerVersion) {
-        await this.pullFilesFromGitHubIntoCache();
-        this.localBuild = remoteBuild;
-        localStorage.setItem('dicklum_ota_build_num', String(remoteBuild));
-        if (remoteCommitTime) {
-          localStorage.setItem('dicklum_ota_released_at', remoteCommitTime);
+        const pullResult = await this.pullFilesFromGitHubIntoCache();
+        if (pullResult.ok) {
+          this.localBuild = remoteBuild;
+          localStorage.setItem('dicklum_ai_ota_build_num', String(remoteBuild));
+          if (remoteCommitTime) {
+            localStorage.setItem('dicklum_ai_ota_released_at', remoteCommitTime);
+          }
+          this.updateStatusBadge(`UPDATED (v${remoteMeta.version || this.localVersion})`, 'badge-success');
+          this.notifyUpdateReady(`Updated to v${remoteMeta.version || this.localVersion} from GitHub`);
+        } else {
+          this.updateStatusBadge('UPDATE INCOMPLETE', 'badge-warning');
+          if (!opts.silent && window.app && typeof window.app.showToast === 'function') {
+            window.app.showToast(`Partial download (${pullResult.failed} file(s) failed). Please tap Check for Updates again on stable internet.`, 3200);
+          }
         }
-        this.updateStatusBadge(`UPDATED (v${remoteMeta.version || this.localVersion})`, 'badge-success');
-        this.notifyUpdateReady(`Updated to v${remoteMeta.version || this.localVersion} from GitHub`);
       } else {
         this.updateStatusBadge('UP TO DATE (100% OFFLINE)', 'badge-success');
         if (!opts.silent && window.app && typeof window.app.showToast === 'function') {
@@ -216,9 +225,10 @@ class DicklumOtaUpdater {
    * so both the Hybrid `.apk` and PWA stay updated automatically without touching IndexedDB!
    */
   async pullFilesFromGitHubIntoCache() {
-    if (typeof caches === 'undefined') return;
+    if (typeof caches === 'undefined') return { ok: false, failed: this.updatableFiles.length };
     const overrideCache = await caches.open(this.otaOverrideCache);
     const appCache = await caches.open(this.cacheName);
+    let failed = 0;
 
     await Promise.all(
       this.updatableFiles.map(async (item) => {
@@ -239,10 +249,15 @@ class DicklumOtaUpdater {
               await overrideCache.put('./', syntheticResp.clone());
               await appCache.put('./', syntheticResp.clone());
             }
+          } else {
+            failed++;
           }
-        } catch (_) {}
+        } catch (_) {
+          failed++;
+        }
       })
     );
+    return { ok: failed === 0, failed };
   }
 
   updateStatusBadge(text, badgeClass = 'badge-success') {

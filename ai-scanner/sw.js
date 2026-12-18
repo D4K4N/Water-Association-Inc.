@@ -6,7 +6,7 @@
  * - Automatic background silent updates when internet is available (zero data loss; IndexedDB is never touched)
  */
 
-const CACHE_VERSION = '58';
+const CACHE_VERSION = '59';
 const CACHE_NAME = `dicklum-water-ai-v${CACHE_VERSION}`;
 const OTA_OVERRIDE_CACHE = 'dicklum-ota-override-v1';
 const TILE_CACHE_NAME = 'dicklum-tiles-cache-v3';
@@ -414,19 +414,21 @@ self.addEventListener('fetch', (e) => {
         };
 
         // 0. Prefer live OTA-updated files from GitHub ONLY inside Capacitor APK / production (NEVER override local dev server!)
+        // Checked for all same-origin assets so OTA updates also cover /vendor/leaflet.markercluster/*, manifest, and icons.
         const isLocalDev = (url.hostname === 'localhost' || url.hostname === '127.0.0.1') && url.port === '3000';
+        if (!isLocalDev) {
+          try {
+            const otaCache = await caches.open(OTA_OVERRIDE_CACHE);
+            let otaMatch = await otaCache.match(e.request, { ignoreSearch: true });
+            if (!otaMatch && isNavigation) {
+              otaMatch = await otaCache.match('./index.html', { ignoreSearch: true }) ||
+                         await otaCache.match('./', { ignoreSearch: true });
+            }
+            if (otaMatch) return otaMatch;
+          } catch (_) {}
+        }
+
         if (isAppCode) {
-          if (!isLocalDev) {
-            try {
-              const otaCache = await caches.open(OTA_OVERRIDE_CACHE);
-              let otaMatch = await otaCache.match(e.request, { ignoreSearch: true });
-              if (!otaMatch && isNavigation) {
-                otaMatch = await otaCache.match('./index.html', { ignoreSearch: true }) ||
-                           await otaCache.match('./', { ignoreSearch: true });
-              }
-              if (otaMatch) return otaMatch;
-            } catch (_) {}
-          }
 
           // 0ms instant offline boot: skip network fetch immediately when browser reports offline
           if (typeof self.navigator === 'undefined' || self.navigator.onLine !== false) {

@@ -6,7 +6,7 @@
  * - Automatic background silent updates when internet is available (zero data loss; IndexedDB is never touched)
  */
 
-const CACHE_VERSION = '57';
+const CACHE_VERSION = '58';
 const CACHE_NAME = `dicklum-water-ai-v${CACHE_VERSION}`;
 const OTA_OVERRIDE_CACHE = 'dicklum-ota-override-v1';
 const TILE_CACHE_NAME = 'dicklum-tiles-cache-v3';
@@ -136,19 +136,18 @@ function parseMapTileDescriptor(urlObj) {
   return null;
 }
 
-/**
- * Reads a tile blob from the `dicklum_offline_maps` IndexedDB store if the user downloaded the Offline Map Pack
- */
-function getTileBlobFromIndexedDB(idbKey) {
-  if (!idbKey || typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
+let _tileDbPromise = null;
+
+function _openTileDbOnce() {
+  if (_tileDbPromise) return _tileDbPromise;
+  _tileDbPromise = new Promise((resolve) => {
     let settled = false;
-    const finish = (val) => {
+    const finish = (db) => {
       if (settled) return;
       settled = true;
-      resolve(val);
+      resolve(db);
     };
-    const timer = setTimeout(() => finish(null), 250);
+    const timer = setTimeout(() => { _tileDbPromise = null; finish(null); }, 250);
     try {
       const req = indexedDB.open('dicklum_offline_maps', 1);
       req.onupgradeneeded = (e) => {
@@ -159,42 +158,49 @@ function getTileBlobFromIndexedDB(idbKey) {
       };
       req.onsuccess = (e) => {
         const db = e.target.result;
-        if (!db.objectStoreNames.contains('tiles')) {
-          db.close();
-          clearTimeout(timer);
-          return finish(null);
-        }
-        try {
-          const tx = db.transaction('tiles', 'readonly');
-          const store = tx.objectStore('tiles');
-          const getReq = store.get(idbKey);
-          getReq.onsuccess = () => {
-            const rec = getReq.result;
-            db.close();
-            clearTimeout(timer);
-            finish(rec && rec.blob ? rec.blob : null);
-          };
-          getReq.onerror = () => {
-            db.close();
-            clearTimeout(timer);
-            finish(null);
-          };
-        } catch (_) {
-          db.close();
-          clearTimeout(timer);
-          finish(null);
-        }
-      };
-      req.onerror = () => {
         clearTimeout(timer);
-        finish(null);
+        db.onclose = () => { _tileDbPromise = null; };
+        db.onversionchange = () => { try { db.close(); } catch (_) {} _tileDbPromise = null; };
+        finish(db.objectStoreNames.contains('tiles') ? db : null);
       };
-      req.onblocked = () => {
-        clearTimeout(timer);
-        finish(null);
-      };
+      req.onerror = () => { clearTimeout(timer); _tileDbPromise = null; finish(null); };
+      req.onblocked = () => { clearTimeout(timer); _tileDbPromise = null; finish(null); };
     } catch (_) {
       clearTimeout(timer);
+      _tileDbPromise = null;
+      finish(null);
+    }
+  });
+  return _tileDbPromise;
+}
+
+/**
+ * Reads a tile blob from the `dicklum_offline_maps` IndexedDB store using a cached DB handle
+ */
+async function getTileBlobFromIndexedDB(idbKey) {
+  if (!idbKey || typeof indexedDB === 'undefined') return null;
+  const db = await _openTileDbOnce();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), 180);
+    try {
+      const tx = db.transaction('tiles', 'readonly');
+      const getReq = tx.objectStore('tiles').get(idbKey);
+      getReq.onsuccess = () => {
+        clearTimeout(timer);
+        const rec = getReq.result;
+        finish(rec && rec.blob ? rec.blob : null);
+      };
+      getReq.onerror = () => { clearTimeout(timer); finish(null); };
+    } catch (_) {
+      clearTimeout(timer);
+      _tileDbPromise = null;
       finish(null);
     }
   });
@@ -321,18 +327,25 @@ self.addEventListener('fetch', (e) => {
           }
         }
 
-        // 1E. Try live network fetch if online
-        try {
-          const networkResponse = await fetch(e.request);
-          if (networkResponse && (networkResponse.ok || networkResponse.type === 'opaque')) {
-            if (tileDesc && networkResponse.ok) {
-              tileCache.put(tileDesc.canonicalUrl, networkResponse.clone());
+        // 1E. Try live network fetch if online (skip immediately when offline for 0ms fallback)
+        if (typeof self.navigator === 'undefined' || self.navigator.onLine !== false) {
+          try {
+            const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+            const networkResponse = await fetch(e.request, {
+              signal: controller ? controller.signal : undefined
+            });
+            if (timer) clearTimeout(timer);
+            if (networkResponse && (networkResponse.ok || networkResponse.type === 'opaque')) {
+              if (tileDesc && networkResponse.ok) {
+                tileCache.put(tileDesc.canonicalUrl, networkResponse.clone());
+              }
+              tileCache.put(e.request, networkResponse.clone());
+              return networkResponse;
             }
-            tileCache.put(e.request, networkResponse.clone());
-            return networkResponse;
+          } catch (_) {
+            // Network offline or unreachable — proceed to bundled Diclum tile fallback
           }
-        } catch (_) {
-          // Network offline or unreachable — proceed to bundled Diclum tile fallback
         }
 
         // 1F. Bundled Barangay Diclum tile fallback (zoom 14–17 for google_hybrid, 14–16 for streets)

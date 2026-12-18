@@ -127,7 +127,7 @@ const LAYER_PROVIDERS = {
         tileSize: 256,
         updateWhenZooming: false,
         updateWhenIdle: true,
-        keepBuffer: 6,
+        keepBuffer: 2,
         attribution: '© Google Maps'
       },
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
@@ -148,7 +148,7 @@ const LAYER_PROVIDERS = {
         tileSize: 256,
         updateWhenZooming: false,
         updateWhenIdle: true,
-        keepBuffer: 6,
+        keepBuffer: 2,
         attribution: '© Esri, Maxar, Earthstar Geographics'
       },
       'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}'
@@ -165,7 +165,7 @@ const LAYER_PROVIDERS = {
         maxNativeZoom: 19,
         updateWhenZooming: false,
         updateWhenIdle: true,
-        keepBuffer: 6,
+        keepBuffer: 2,
         attribution: '© OpenStreetMap contributors'
       }
     )
@@ -251,15 +251,17 @@ class FieldMapEngine {
       maxBounds: DICLUM_MAX_BOUNDS,
       maxBoundsViscosity: 0.90,
       preferCanvas: true,
-      zoomSnap: 0.5,
-      zoomDelta: 0.5,
-      wheelPxPerZoomLevel: 70,
+      zoomSnap: 1,
+      zoomDelta: 1,
+      wheelPxPerZoomLevel: 60,
+      inertiaDeceleration: 3000,
+      inertiaMaxSpeed: 1800,
       zoomControl: false, // UI has its own floating +/- buttons
       boxZoom: false,     // Reserve Shift + Left-Click drag for desktop 360° map rotation
       attributionControl: false, // Hide Leaflet attribution logo banner
       zoomAnimation: true,
       zoomAnimationThreshold: 8,
-      fadeAnimation: true
+      fadeAnimation: false
     });
 
     // Create a dedicated non-interactive SVG pane for the Diclum boundary & mask
@@ -741,7 +743,7 @@ class FieldMapEngine {
         showCoverageOnHover: false,
         zoomToBoundsOnClick: true,
         removeOutsideVisibleBounds: true,
-        animate: true,
+        animate: false,
         animateAddingMarkers: false,
         iconCreateFunction: (cluster) => {
           const count = cluster.getChildCount();

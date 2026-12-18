@@ -458,15 +458,7 @@ html, body {
  */
 #field-map .leaflet-tile {
   background: transparent !important;
-  will-change: transform, opacity;
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
   image-rendering: auto !important;
-  transform-style: preserve-3d;
-  margin: -0.5px !important;
-  padding: 0.5px !important;
-  outline: 1px solid transparent;
-  box-sizing: content-box !important;
   border: none !important;
   box-shadow: none !important;
   filter: none !important; /* Explicitly enforce zero blur */
@@ -482,10 +474,9 @@ html, body {
   filter: none !important;
 }
 
-/* Smooth seamless crossfade between tiles instead of sudden flash */
+/* Disable per-tile fade transition to avoid GPU layer churn during rapid pans */
 #field-map .leaflet-fade-anim .leaflet-tile {
-  will-change: opacity, transform;
-  transition: opacity 0.16s cubic-bezier(0.2, 0, 0, 1) !important;
+  transition: none !important;
 }
 
 /* Keep previous zoom tiles locked & visible until new zoom is 100% loaded */

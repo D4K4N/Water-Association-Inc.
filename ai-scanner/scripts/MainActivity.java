@@ -31,6 +31,10 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQ_LOCATION_PERM = 4091;
@@ -424,6 +428,8 @@ public class MainActivity extends BridgeActivity {
 
     // ─── 2. NATIVE PERMANENT OFFLINE MAP TILE VAULT (SURVIVES REBOOT & AIRPLANE MODE) ───
     public class AndroidTileVault {
+        private final ExecutorService tileExecutor = Executors.newFixedThreadPool(3);
+        private final Set<String> inFlightPrefetch = ConcurrentHashMap.newKeySet();
         private File getVaultRoot() {
             File dir = new File(getFilesDir(), "dicklum_tile_vault");
             if (!dir.exists()) dir.mkdirs();
@@ -554,6 +560,32 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception e) {
                 return "";
             }
+        }
+
+        /**
+         * Non-blocking background prefetch: returns immediately (0ms JS thread block!)
+         * so panning/zooming stays 60fps while saving viewed tiles into permanent storage.
+         */
+        @JavascriptInterface
+        public void prefetchTileAsync(final String layer, final int z, final int x, final int y) {
+            final String safeLayer = (layer == null ? "google_hybrid" : layer);
+            final String key = safeLayer + "_" + z + "_" + x + "_" + y;
+            if (inFlightPrefetch.size() > 64 || !inFlightPrefetch.add(key)) {
+                return;
+            }
+            tileExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (!hasTile(safeLayer, z, x, y)) {
+                            fetchAndCacheTile(safeLayer, z, x, y);
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        inFlightPrefetch.remove(key);
+                    }
+                }
+            });
         }
 
         @JavascriptInterface

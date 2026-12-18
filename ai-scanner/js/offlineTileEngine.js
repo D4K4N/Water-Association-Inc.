@@ -19,11 +19,16 @@ class OfflineTileEngine {
     this.dbVersion = 1;
     this.db = null;
     this.memoryCache = new Map(); // key -> objectUrl / dataUrl
-    this.memoryCacheLimit = 650;
+    this.memoryCacheLimit = 400;
     this.isDownloading = false;
     this.cancelDownloadFlag = false;
-    this._syntheticGridCache = new Map(); // z_x_y -> dataUrl
+    this._syntheticGridCache = new Map(); // z -> dataUrl
     this._overzoomCache = new Map(); // layer_z_x_y -> dataUrl
+    this._nativeMisses = new Set(); // avoids repeated synchronous IPC for uncached tiles
+    this._hasAnyIdbTiles = null; // null = unknown, false = empty (0ms skip), true = has tiles
+    this._bgSaveQueue = [];
+    this._bgSaveActive = 0;
+    this._bgSaveSeen = new Set();
 
     // Barangay Diclum bounding box (official geographic extent + generous buffer for Zones 1-4 & Sayre Hwy)
     this.diclumBounds = {
@@ -53,6 +58,13 @@ class OfflineTileEngine {
         req.onsuccess = (e) => {
           this.db = e.target.result;
           this._loadBundledManifest();
+          try {
+            const tx = this.db.transaction('tiles', 'readonly');
+            const cReq = tx.objectStore('tiles').count();
+            cReq.onsuccess = () => { this._hasAnyIdbTiles = (cReq.result || 0) > 0; };
+          } catch (_) {
+            this._hasAnyIdbTiles = true;
+          }
           resolve(this.db);
         };
         req.onerror = () => {
@@ -130,7 +142,7 @@ class OfflineTileEngine {
    * even at deep zoom levels (17-22) when offline without satellite cache.
    */
   getSyntheticOfflineTileDataUrl(z, x, y) {
-    const cacheKey = `${z}_${x}_${y}`;
+    const cacheKey = `z${z}`;
     if (this._syntheticGridCache.has(cacheKey)) {
       return this._syntheticGridCache.get(cacheKey);
     }
@@ -143,12 +155,12 @@ class OfflineTileEngine {
       const ctx = canvas.getContext('2d');
       if (!ctx) return '';
 
-      // Deep dark tactical slate-teal terrain background
-      ctx.fillStyle = '#0D1726';
+      // Readable dark slate-blue terrain grid (never pitch-black like a crashed screen)
+      ctx.fillStyle = '#1E293B';
       ctx.fillRect(0, 0, 256, 256);
 
       // Subtle minor 32px grid lines
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.065)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
       ctx.lineWidth = 1;
       for (let i = 32; i < 256; i += 32) {
         ctx.beginPath();
@@ -227,6 +239,46 @@ class OfflineTileEngine {
     return Boolean(blobUrl);
   }
 
+  _enqueueBackgroundSave(layerKey, z, x, y, url) {
+    const normLayer = (layerKey === 'hybrid') ? 'google_hybrid' : layerKey;
+    const key = this.makeKey(normLayer, z, x, y);
+    if (this.memoryCache.has(key) || this._bgSaveSeen.has(key)) return;
+    if (this._bgSaveSeen.size > 1500) this._bgSaveSeen.clear();
+    this._bgSaveSeen.add(key);
+
+    // Non-blocking native Java background prefetch (0ms JS thread block!)
+    if (typeof window !== 'undefined' && window.AndroidTileVault && typeof window.AndroidTileVault.prefetchTileAsync === 'function') {
+      try {
+        window.AndroidTileVault.prefetchTileAsync(normLayer, Number(z), Number(x), Number(y));
+        this._nativeMisses.delete(key);
+      } catch (_) {}
+      return;
+    }
+
+    // Never call synchronous fetchAndCacheTile during live panning/zooming on older APKs
+    if (this._hasNativeVault()) return;
+
+    // Browser/PWA: Service Worker already caches fetched tiles asynchronously; throttle IDB saves to max 2
+    if (this._bgSaveQueue.length >= 24) return;
+    this._bgSaveQueue.push({ normLayer, z, x, y, url });
+    this._drainBackgroundSaveQueue();
+  }
+
+  _drainBackgroundSaveQueue() {
+    while (this._bgSaveActive < 2 && this._bgSaveQueue.length > 0) {
+      const job = this._bgSaveQueue.shift();
+      this._bgSaveActive++;
+      setTimeout(() => {
+        this.captureAndSaveTileFromImageOrNetwork(job.normLayer, job.z, job.x, job.y, job.url, null, { skipNativeSync: true })
+          .catch(() => {})
+          .finally(() => {
+            this._bgSaveActive--;
+            if (this._bgSaveQueue.length > 0) this._drainBackgroundSaveQueue();
+          });
+      }, 350);
+    }
+  }
+
   async getTileBlob(layer, z, x, y) {
     const normLayer = (layer === 'hybrid') ? 'google_hybrid' : layer;
     const key = this.makeKey(normLayer, z, x, y);
@@ -236,21 +288,23 @@ class OfflineTileEngine {
       return this.memoryCache.get(key);
     }
 
-    // 2. Native Android Permanent File Vault (1ms — survives phone reboots & Airplane Mode forever!)
-    if (this._hasNativeVault()) {
+    // 2. Native Android Permanent File Vault (skip synchronous IPC if already known miss)
+    if (this._hasNativeVault() && !this._nativeMisses.has(key)) {
       try {
         const dataUrl = window.AndroidTileVault.getTileDataUrl(normLayer, Number(z), Number(x), Number(y));
         if (dataUrl && dataUrl.length > 100) {
           this._rememberInMemoryCache(key, dataUrl);
           return dataUrl;
         }
+        if (this._nativeMisses.size > 4000) this._nativeMisses.clear();
+        this._nativeMisses.add(key);
       } catch (_) {}
     }
 
     await this.ready();
 
-    // 3. Persistent IndexedDB tile cache (1-2ms)
-    if (this.db) {
+    // 3. Persistent IndexedDB tile cache (skip transaction completely if store is empty)
+    if (this.db && this._hasAnyIdbTiles !== false) {
       try {
         const blob = await new Promise((resolve) => {
           let settled = false;
@@ -312,46 +366,54 @@ class OfflineTileEngine {
       return this._overzoomCache.get(cacheKey);
     }
 
-    for (let dz = 1; dz <= 4; dz++) {
-      const pz = z - dz;
-      if (pz < 14) break;
-      const scale = Math.pow(2, dz);
-      const px = Math.floor(x / scale);
-      const py = Math.floor(y / scale);
-      const parentSrc = await this.getTileBlob(normLayer, pz, px, py);
-      if (!parentSrc) continue;
+    // Search primary layer first, then fall back to the 90 bundled Barangay Diclum street tiles (Z14-Z16)
+    // so zooming into Z17-Z22 offline shows real upscaled roads instead of a black screen!
+    const candidateLayers = (normLayer === 'streets') ? ['streets'] : [normLayer, 'streets'];
 
-      const subX = x - px * scale;
-      const subY = y - py * scale;
-      const cropped = await new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => {
-          try {
-            const canvas = document.createElement('canvas');
-            canvas.width = 256;
-            canvas.height = 256;
-            const ctx = canvas.getContext('2d');
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = 'high';
-            const srcW = (img.naturalWidth || 256) / scale;
-            const srcH = (img.naturalHeight || 256) / scale;
-            ctx.drawImage(img, subX * srcW, subY * srcH, srcW, srcH, 0, 0, 256, 256);
-            resolve(canvas.toDataURL('image/jpeg', 0.90));
-          } catch (_) {
-            resolve(null);
+    for (const targetLayer of candidateLayers) {
+      for (let dz = 1; dz <= 6; dz++) {
+        const pz = z - dz;
+        if (pz < 14) break;
+        const scale = Math.pow(2, dz);
+        const px = Math.floor(x / scale);
+        const py = Math.floor(y / scale);
+        const parentSrc = (targetLayer === 'streets' && normLayer !== 'streets')
+          ? (this.getBundledTilePath('streets', pz, px, py) || await this.getTileBlob('streets', pz, px, py))
+          : await this.getTileBlob(targetLayer, pz, px, py);
+        if (!parentSrc) continue;
+
+        const subX = x - px * scale;
+        const subY = y - py * scale;
+        const cropped = await new Promise((resolve) => {
+          const img = new Image();
+          img.onload = () => {
+            try {
+              const canvas = document.createElement('canvas');
+              canvas.width = 256;
+              canvas.height = 256;
+              const ctx = canvas.getContext('2d');
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = 'medium';
+              const srcW = (img.naturalWidth || 256) / scale;
+              const srcH = (img.naturalHeight || 256) / scale;
+              ctx.drawImage(img, subX * srcW, subY * srcH, srcW, srcH, 0, 0, 256, 256);
+              resolve(canvas.toDataURL('image/jpeg', 0.85));
+            } catch (_) {
+              resolve(null);
+            }
+          };
+          img.onerror = () => resolve(null);
+          img.src = parentSrc;
+        });
+
+        if (cropped) {
+          if (this._overzoomCache.size > 180) {
+            const oldest = this._overzoomCache.keys().next().value;
+            this._overzoomCache.delete(oldest);
           }
-        };
-        img.onerror = () => resolve(null);
-        img.src = parentSrc;
-      });
-
-      if (cropped) {
-        if (this._overzoomCache.size > 240) {
-          const oldest = this._overzoomCache.keys().next().value;
-          this._overzoomCache.delete(oldest);
+          this._overzoomCache.set(cacheKey, cropped);
+          return cropped;
         }
-        this._overzoomCache.set(cacheKey, cropped);
-        return cropped;
       }
     }
     return null;
@@ -402,7 +464,11 @@ class OfflineTileEngine {
           };
           const tx = this.db.transaction('tiles', 'readwrite');
           const req = tx.objectStore('tiles').put(record);
-          req.onsuccess = () => resolve(true);
+          req.onsuccess = () => {
+            this._hasAnyIdbTiles = true;
+            this._nativeMisses.delete(key);
+            resolve(true);
+          };
           req.onerror = () => resolve(false);
         } catch (_) {
           resolve(false);
@@ -418,16 +484,19 @@ class OfflineTileEngine {
    * Attempts to extract image pixels from a loaded <img> tile or CORS fetch
    * and store the compressed JPEG/PNG blob into IndexedDB for 100% offline use.
    */
-  async captureAndSaveTileFromImageOrNetwork(layerKey, z, x, y, url, imgElement = null) {
+  async captureAndSaveTileFromImageOrNetwork(layerKey, z, x, y, url, imgElement = null, opts = {}) {
     const normLayer = (layerKey === 'hybrid') ? 'google_hybrid' : layerKey;
     const key = this.makeKey(normLayer, z, x, y);
     if (this.memoryCache.has(key)) return true;
 
-    // Strategy 0 (Android APK Native Google Satellite Downloader — ZERO CORS, crisp up to Zoom 20, NEVER "Map data not yet available"!)
-    if (typeof window !== 'undefined' && window.AndroidTileVault && typeof window.AndroidTileVault.fetchAndCacheTile === 'function') {
+    // Strategy 0 (Android APK Native Google Satellite Downloader — only used when caller allows synchronous IPC, e.g. explicit pack download)
+    if (!opts.skipNativeSync && typeof window !== 'undefined' && window.AndroidTileVault && typeof window.AndroidTileVault.fetchAndCacheTile === 'function') {
       try {
         const dUrl = window.AndroidTileVault.fetchAndCacheTile(normLayer, Number(z), Number(x), Number(y));
-        if (dUrl && dUrl.length > 100) return true;
+        if (dUrl && dUrl.length > 100) {
+          this._nativeMisses.delete(key);
+          return true;
+        }
       } catch (_) {}
     }
 
@@ -574,6 +643,9 @@ class OfflineTileEngine {
     }
     this.memoryCache.clear();
     if (this._overzoomCache) this._overzoomCache.clear();
+    if (this._nativeMisses) this._nativeMisses.clear();
+    if (this._bgSaveSeen) this._bgSaveSeen.clear();
+    this._hasAnyIdbTiles = false;
 
     if (this._hasNativeVault() && typeof window.AndroidTileVault.clearVault === 'function') {
       try { window.AndroidTileVault.clearVault(); } catch (_) {}
@@ -756,8 +828,8 @@ class OfflineTileEngine {
           return tile;
         }
 
-        // 1B. Instant synchronous Native Android Tile Vault hit (zero async promise delay -> zero black flash!)
-        if (self._hasNativeVault()) {
+        // 1B. Instant synchronous Native Android Tile Vault hit (skip IPC if already known miss)
+        if (self._hasNativeVault() && !self._nativeMisses.has(key)) {
           try {
             const nativeDataUrl = window.AndroidTileVault.getTileDataUrl(normLayer, Number(z), Number(x), Number(y));
             if (nativeDataUrl && nativeDataUrl.length > 100) {
@@ -767,6 +839,8 @@ class OfflineTileEngine {
               tile.src = nativeDataUrl;
               return tile;
             }
+            if (self._nativeMisses.size > 4000) self._nativeMisses.clear();
+            self._nativeMisses.add(key);
           } catch (_) {}
         }
 
@@ -809,10 +883,8 @@ class OfflineTileEngine {
           if (timedOut) return;
           clearTimeout(networkTimeout);
           finishTile(null);
-          // Asynchronously persist tile into IndexedDB in the background
-          setTimeout(() => {
-            self.captureAndSaveTileFromImageOrNetwork(normLayer, coords.z, coords.x, coords.y, liveSrc, tile).catch(() => {});
-          }, 50);
+          // Non-blocking background persistence (never blocks Android WebView JS thread!)
+          self._enqueueBackgroundSave(normLayer, coords.z, coords.x, coords.y, liveSrc);
         };
 
         tile.onerror = () => {
@@ -849,9 +921,7 @@ class OfflineTileEngine {
             if (timedOut2) return;
             clearTimeout(timer2);
             finishTile(null);
-            setTimeout(() => {
-              self.captureAndSaveTileFromImageOrNetwork(normLayer, z, x, y, secondarySrc, tile).catch(() => {});
-            }, 50);
+            self._enqueueBackgroundSave(normLayer, z, x, y, secondarySrc);
           };
           tile.onerror = () => {
             if (timedOut2) return;
@@ -941,10 +1011,10 @@ class OfflineTileEngine {
 
     const mergedOpts = Object.assign({
       referrerPolicy: 'no-referrer',
-      updateWhenIdle: false,      // Stream tiles immediately while panning so zero black gaps appear
-      updateWhenZooming: true,    // Stream tiles during zoom for Google-Maps smoothness
-      updateInterval: 50,
-      keepBuffer: 12              // Wide buffer around viewport + rotated corners
+      updateWhenIdle: true,       // Avoid queuing hundreds of tiles mid-drag on Android WebView
+      updateWhenZooming: false,
+      updateInterval: 150,
+      keepBuffer: 2               // Lean buffer (~4-5x fewer tiles & GPU textures than 6-12)
     }, options);
 
     return new OfflineTileLayer(primaryUrl, mergedOpts);

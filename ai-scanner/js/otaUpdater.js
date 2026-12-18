@@ -11,13 +11,13 @@
 
 class DicklumOtaUpdater {
   constructor() {
-    this.bundledBuild = 63;
-    this.localVersion = '6.3.0-AI';
+    this.bundledBuild = 64;
+    this.localVersion = '6.4.0-AI';
     const storedAiBuild = Number(this._safeGetLS('dicklum_ai_ota_build_num')) || 0;
     const storedLegacyBuild = Number(this._safeGetLS('dicklum_ota_build_num')) || 0;
     this.localBuild = Math.max(storedAiBuild, storedLegacyBuild, this.bundledBuild);
-    this.cacheName = 'dicklum-water-ai-v63';
-    this.otaOverrideCache = 'dicklum-ota-override-v1';
+    this.cacheName = 'dicklum-water-ai-v64';
+    this.otaOverrideCache = 'dicklum-ota-override-v2';
     this.githubRepo = 'D4K4N/Water-Association-Inc.';
     this.githubBranch = 'ai-scanner';
     this.rawBaseUrl = `https://raw.githubusercontent.com/${this.githubRepo}/${this.githubBranch}/ai-scanner`;
@@ -78,9 +78,15 @@ class DicklumOtaUpdater {
     await this.registerServiceWorker();
     this.bindUIEvents();
 
+    // Clean up legacy v1 OTA override cache so stale v61 files can never reload-loop
+    if (typeof caches !== 'undefined') {
+      caches.delete('dicklum-ota-override-v1').catch(() => {});
+    }
+
     // Sync stored build keys upward to at least bundledBuild so older scripts never think we're outdated
     this._safeSetLS('dicklum_ai_ota_build_num', this.localBuild);
     this._safeSetLS('dicklum_ota_build_num', this.localBuild);
+    this.updateStatusBadge(`v${this.localVersion} (OFFLINE READY)`, 'badge-success');
 
     // Loop breaker: if we just reloaded for an OTA update within the last 20 seconds, skip auto-check on boot
     const lastReloadAt = Number(this._safeGetLS('dicklum_ai_ota_last_reload_at')) || 0;
@@ -138,15 +144,12 @@ class DicklumOtaUpdater {
         }
       });
 
-      // Automatically reload once when a newer Service Worker takes control
-      let refreshing = false;
+      // Never auto-reload on controllerchange (prevents interrupting field work or reload loops)
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (refreshing) return;
-        refreshing = true;
-        window.location.reload();
+        this.updateStatusBadge(`v${this.localVersion} (OFFLINE READY)`, 'badge-success');
       });
 
-      this.updateStatusBadge('100% OFFLINE READY', 'badge-success');
+      this.updateStatusBadge(`v${this.localVersion} (OFFLINE READY)`, 'badge-success');
     } catch (err) {
       console.warn('Service Worker registration notice:', err);
     }
@@ -227,8 +230,15 @@ class DicklumOtaUpdater {
           this._safeSetLS('dicklum_ai_ota_last_reload_build', remoteBuild);
           this._safeSetLS('dicklum_ai_ota_last_reload_at', Date.now());
           try { sessionStorage.setItem('dicklum_ai_ota_reloaded_build', String(remoteBuild)); } catch (_) {}
-          this.updateStatusBadge(`UPDATED (v${remoteMeta.version || this.localVersion})`, 'badge-success');
-          this.notifyUpdateReady(`Updated to v${remoteMeta.version || this.localVersion} from GitHub`);
+          const verLabel = remoteMeta.version || this.localVersion;
+          this.updateStatusBadge(`UPDATED (v${verLabel})`, 'badge-success');
+          // ONLY reload immediately when the user explicitly tapped "Check for Updates".
+          // Background silent checks download quietly and apply on the next app open (ZERO reload loops!).
+          if (opts.force === true) {
+            this.notifyUpdateReady(`Updated to v${verLabel} from GitHub`);
+          } else if (window.app && typeof window.app.showToast === 'function') {
+            window.app.showToast(`Update v${verLabel} downloaded — will apply next time you open the app.`, 3500);
+          }
         } else {
           this.updateStatusBadge('UPDATE INCOMPLETE', 'badge-warning');
           if (!opts.silent && window.app && typeof window.app.showToast === 'function') {

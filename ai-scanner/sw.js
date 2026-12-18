@@ -6,9 +6,9 @@
  * - Automatic background silent updates when internet is available (zero data loss; IndexedDB is never touched)
  */
 
-const CACHE_VERSION = '63';
+const CACHE_VERSION = '64';
 const CACHE_NAME = `dicklum-water-ai-v${CACHE_VERSION}`;
-const OTA_OVERRIDE_CACHE = 'dicklum-ota-override-v1';
+const OTA_OVERRIDE_CACHE = 'dicklum-ota-override-v2';
 const TILE_CACHE_NAME = 'dicklum-tiles-cache-v3';
 
 const ASSETS_TO_CACHE = [
@@ -236,14 +236,15 @@ self.addEventListener('install', (e) => {
 });
 
 self.addEventListener('activate', (e) => {
-  const isLocalDev = (self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1') && self.location.port === '3000';
+  // Always wipe old OTA override caches when a new APK/Service Worker activates
+  // so stale OTA files can NEVER shadow a newly installed APK! (IndexedDB & map tiles are untouched.)
   e.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
         keys
           .filter((key) => {
-            if (isLocalDev && key === OTA_OVERRIDE_CACHE) return true;
-            return key !== CACHE_NAME && key !== OTA_OVERRIDE_CACHE && key !== TILE_CACHE_NAME && key !== 'dicklum-tiles-cache-v1';
+            if (key === OTA_OVERRIDE_CACHE || key.startsWith('dicklum-ota-override-')) return true;
+            return key !== CACHE_NAME && key !== TILE_CACHE_NAME && key !== 'dicklum-tiles-cache-v1';
           })
           .map((key) => caches.delete(key))
       );

@@ -11,9 +11,12 @@
 
 class DicklumOtaUpdater {
   constructor() {
-    this.localVersion = '6.1.0-AI';
-    this.localBuild = Math.max(Number(localStorage.getItem('dicklum_ai_ota_build_num')) || 0, 61);
-    this.cacheName = 'dicklum-water-ai-v61';
+    this.bundledBuild = 62;
+    this.localVersion = '6.2.0-AI';
+    const storedAiBuild = Number(this._safeGetLS('dicklum_ai_ota_build_num')) || 0;
+    const storedLegacyBuild = Number(this._safeGetLS('dicklum_ota_build_num')) || 0;
+    this.localBuild = Math.max(storedAiBuild, storedLegacyBuild, this.bundledBuild);
+    this.cacheName = 'dicklum-water-ai-v62';
     this.otaOverrideCache = 'dicklum-ota-override-v1';
     this.githubRepo = 'D4K4N/Water-Association-Inc.';
     this.githubBranch = 'ai-scanner';
@@ -62,18 +65,36 @@ class DicklumOtaUpdater {
     ];
   }
 
+  _safeGetLS(key) {
+    try { return localStorage.getItem(key) || ''; } catch (_) { return ''; }
+  }
+
+  _safeSetLS(key, val) {
+    try { localStorage.setItem(key, String(val)); } catch (_) {}
+  }
+
   async init() {
     await this.requestPersistentStorage();
     await this.registerServiceWorker();
     this.bindUIEvents();
 
+    // Sync stored build keys upward to at least bundledBuild so older scripts never think we're outdated
+    this._safeSetLS('dicklum_ai_ota_build_num', this.localBuild);
+    this._safeSetLS('dicklum_ota_build_num', this.localBuild);
+
+    // Loop breaker: if we just reloaded for an OTA update within the last 20 seconds, skip auto-check on boot
+    const lastReloadAt = Number(this._safeGetLS('dicklum_ai_ota_last_reload_at')) || 0;
+    const justReloaded = (Date.now() - lastReloadAt) < 20000;
+
     // When device comes online, automatically check GitHub for silent live updates
     window.addEventListener('online', () => {
-      setTimeout(() => this.checkForGitHubUpdates({ silent: true }), 2000);
+      setTimeout(() => this.checkForGitHubUpdates({ silent: true }), 3000);
     });
 
-    if (navigator.onLine) {
+    if (navigator.onLine && !justReloaded) {
       setTimeout(() => this.checkForGitHubUpdates({ silent: true }), 3500);
+    } else if (justReloaded) {
+      this.updateStatusBadge(`UP TO DATE (v${this.localVersion})`, 'badge-success');
     }
   }
 
@@ -107,7 +128,6 @@ class DicklumOtaUpdater {
         newWorker.addEventListener('statechange', () => {
           if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
             newWorker.postMessage({ type: 'SKIP_WAITING' });
-            this.notifyUpdateReady('New offline cache ready');
           }
         });
       });
@@ -182,20 +202,31 @@ class DicklumOtaUpdater {
       const remoteMeta = await resp.json();
       const remoteBuild = Number(remoteMeta.buildNumber) || 25;
       const remoteCommitTime = remoteMeta.releasedAt || '';
-      const lastSyncedTime = localStorage.getItem('dicklum_ai_ota_released_at') || '';
 
-      const hasNewerVersion = (remoteBuild > this.localBuild) ||
-                              (remoteCommitTime && remoteCommitTime !== lastSyncedTime) ||
+      // Hard loop breaker: never auto-update/reload to a build we already reloaded for in this session or within 10 minutes
+      const lastReloadedBuild = Number(this._safeGetLS('dicklum_ai_ota_last_reload_build')) || 0;
+      const lastReloadedAt = Number(this._safeGetLS('dicklum_ai_ota_last_reload_at')) || 0;
+      const sameBuildInCooldown = (remoteBuild === lastReloadedBuild) && ((Date.now() - lastReloadedAt) < 10 * 60 * 1000);
+      let sameBuildInSession = false;
+      try { sameBuildInSession = sessionStorage.getItem('dicklum_ai_ota_reloaded_build') === String(remoteBuild); } catch (_) {}
+
+      // Single source of truth: strictly compare numeric buildNumber (never loop on timestamp mismatch!)
+      const hasNewerVersion = (remoteBuild > this.localBuild && !sameBuildInCooldown && !sameBuildInSession) ||
                               opts.force === true;
 
       if (hasNewerVersion) {
         const pullResult = await this.pullFilesFromGitHubIntoCache();
         if (pullResult.ok) {
-          this.localBuild = remoteBuild;
-          localStorage.setItem('dicklum_ai_ota_build_num', String(remoteBuild));
+          this.localBuild = Math.max(this.localBuild, remoteBuild);
+          this._safeSetLS('dicklum_ai_ota_build_num', this.localBuild);
+          this._safeSetLS('dicklum_ota_build_num', this.localBuild);
           if (remoteCommitTime) {
-            localStorage.setItem('dicklum_ai_ota_released_at', remoteCommitTime);
+            this._safeSetLS('dicklum_ai_ota_released_at', remoteCommitTime);
+            this._safeSetLS('dicklum_ota_released_at', remoteCommitTime);
           }
+          this._safeSetLS('dicklum_ai_ota_last_reload_build', remoteBuild);
+          this._safeSetLS('dicklum_ai_ota_last_reload_at', Date.now());
+          try { sessionStorage.setItem('dicklum_ai_ota_reloaded_build', String(remoteBuild)); } catch (_) {}
           this.updateStatusBadge(`UPDATED (v${remoteMeta.version || this.localVersion})`, 'badge-success');
           this.notifyUpdateReady(`Updated to v${remoteMeta.version || this.localVersion} from GitHub`);
         } else {

@@ -462,21 +462,27 @@ self.addEventListener('activate', (event) => {
   if (tileMatch && req.method === 'GET') {
     const [, z, x, y] = tileMatch;
     const mt = (Number(x) + Number(y)) % 4;
-    const targetUrl = `https://mt${mt}.google.com/vt/lyrs=y&x=${x}&y=${y}&z=${z}`;
+    const targetUrl = `https://mt${mt}.google.com/vt/lyrs=y&x=${x}&y=${y}&z=${z}&scale=2`;
     https.get(targetUrl, { headers: { 'User-Agent': 'Mozilla/5.0 Chrome/126.0' } }, (upRes) => {
       if (upRes.statusCode !== 200) {
-        res.writeHead(upRes.statusCode || 502);
-        res.end();
+        if (!res.headersSent) {
+          res.writeHead(upRes.statusCode || 502);
+          res.end();
+        }
         return;
       }
-      res.writeHead(200, {
-        'Content-Type': upRes.headers['content-type'] || 'image/jpeg',
-        'Cache-Control': 'public, max-age=604800'
-      });
+      if (!res.headersSent) {
+        res.writeHead(200, {
+          'Content-Type': upRes.headers['content-type'] || 'image/jpeg',
+          'Cache-Control': 'public, max-age=604800'
+        });
+      }
       upRes.pipe(res);
     }).on('error', () => {
-      res.writeHead(502);
-      res.end();
+      if (!res.headersSent) {
+        res.writeHead(502);
+        res.end();
+      }
     });
     return;
   }

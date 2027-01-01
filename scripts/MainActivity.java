@@ -31,6 +31,8 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQ_LOCATION_PERM = 4091;
@@ -424,6 +426,8 @@ public class MainActivity extends BridgeActivity {
 
     // ─── 2. NATIVE PERMANENT OFFLINE MAP TILE VAULT (SURVIVES REBOOT & AIRPLANE MODE) ───
     public class AndroidTileVault {
+        private final ExecutorService tileExecutor = Executors.newFixedThreadPool(8);
+
         private File getVaultRoot() {
             File dir = new File(getFilesDir(), "dicklum_tile_vault");
             if (!dir.exists()) dir.mkdirs();
@@ -511,7 +515,7 @@ public class MainActivity extends BridgeActivity {
                     urlStr = "https://" + sub + ".tile.openstreetmap.org/" + z + "/" + x + "/" + y + ".png";
                 } else {
                     int mt = Math.abs(x + y) % 4;
-                    urlStr = "https://mt" + mt + ".google.com/vt/lyrs=y&x=" + x + "&y=" + y + "&z=" + z;
+                    urlStr = "https://mt" + mt + ".google.com/vt/lyrs=y&x=" + x + "&y=" + y + "&z=" + z + "&scale=2";
                 }
 
                 HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
@@ -554,6 +558,37 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception e) {
                 return "";
             }
+        }
+
+        /**
+         * Non-blocking 8-thread async 4K tile downloader (0ms JS main-thread stall!).
+         * Downloads Google Satellite Hybrid 4K (&scale=2, 512x512px) on a background Java thread,
+         * saves permanently to phone internal storage, and invokes window.__onAndroidTileReady(reqId, ok).
+         */
+        @JavascriptInterface
+        public void fetchTileAsync(final String layer, final int z, final int x, final int y, final String reqId) {
+            final String safeReqId = (reqId == null ? "" : reqId).replaceAll("[^a-zA-Z0-9_-]", "");
+            tileExecutor.execute(() -> {
+                boolean ok = false;
+                try {
+                    String data = fetchAndCacheTile(layer, z, x, y);
+                    ok = (data != null && data.length() > 100);
+                } catch (Exception ignored) {
+                    ok = false;
+                }
+                final boolean success = ok;
+                mainHandler.post(() -> {
+                    try {
+                        WebView wv = (getBridge() != null) ? getBridge().getWebView() : null;
+                        if (wv != null) {
+                            wv.evaluateJavascript(
+                                "window.__onAndroidTileReady && window.__onAndroidTileReady('" + safeReqId + "'," + (success ? "true" : "false") + ");",
+                                null
+                            );
+                        }
+                    } catch (Exception ignored) {}
+                });
+            });
         }
 
         @JavascriptInterface

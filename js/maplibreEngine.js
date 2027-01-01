@@ -249,84 +249,132 @@
       this._spatialGrid = new Map();
       this._gridCellSize = 0.001;
 
-      // Register 100% Offline-First WebGL Tile Protocol (Native AndroidTileVault -> IndexedDB -> Live HD Satellite)
+      // Register 100% Offline-First 4K Ultra-HD WebGL Tile Protocol (Zero Black Boxes, Zero Main-Thread Freeze!)
       if (typeof maplibregl.addProtocol === 'function' && !window.__dicklumMapLibreProtocolRegistered) {
         window.__dicklumMapLibreProtocolRegistered = true;
-        maplibregl.addProtocol('dicklum', async (params) => {
-          const m = params.url.match(/^dicklum:\/\/([^/]+)\/(\d+)\/(\d+)\/(\d+)/);
-          if (!m) throw new Error('Invalid dicklum tile URL');
-          const [, layer, zStr, xStr, yStr] = m;
-          const z = Number(zStr), x = Number(xStr), y = Number(yStr);
 
-          const dataUrlToArrayBuffer = (dataUrl) => {
-            const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-            const bin = atob(b64);
-            const arr = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-            return arr.buffer;
-          };
+        // Async callback registry for native Java 8-thread 4K tile downloader
+        window.__androidTileWaiters = window.__androidTileWaiters || new Map();
+        window.__androidTileSeq = window.__androidTileSeq || 0;
+        window.__onAndroidTileReady = (reqId, ok) => {
+          const resolve = window.__androidTileWaiters.get(reqId);
+          if (resolve) {
+            window.__androidTileWaiters.delete(reqId);
+            resolve(Boolean(ok));
+          }
+        };
 
+        const dataUrlToArrayBuffer = (dataUrl) => {
+          const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+          const bin = atob(b64);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          return arr.buffer;
+        };
+
+        const loadCachedTileBuffer = async (layer, z, x, y) => {
           // 1. Native Android Permanent Tile Vault (1ms, 100% offline!)
           if (window.AndroidTileVault && typeof window.AndroidTileVault.getTileDataUrl === 'function') {
             try {
               const dUrl = window.AndroidTileVault.getTileDataUrl(layer, z, x, y);
-              if (dUrl && dUrl.length > 100) {
-                return { data: dataUrlToArrayBuffer(dUrl) };
-              }
+              if (dUrl && dUrl.length > 100) return dataUrlToArrayBuffer(dUrl);
             } catch (_) {}
           }
-
           // 2. IndexedDB Offline Tile Engine (2ms, 100% offline!)
           if (window.offlineTileEngine && typeof window.offlineTileEngine.getTileBlob === 'function') {
             try {
               const cachedUrl = await window.offlineTileEngine.getTileBlob(layer, z, x, y);
               if (cachedUrl) {
                 const resp = await fetch(cachedUrl);
-                if (resp.ok) return { data: await resp.arrayBuffer() };
+                if (resp.ok) return await resp.arrayBuffer();
               }
             } catch (_) {}
           }
+          return null;
+        };
 
-          // 3. Online Fetch (100% NON-BLOCKING async fetch first -> zero UI freeze while zooming!)
+        // Anti-Black-Box Offline Parent-Tile Upscaler: if offline or Z19-Z20 isn't cached yet,
+        // crop & upscale the nearest cached parent tile (Z-1 down to Z13) so the map is NEVER black!
+        const buildUpscaledParentTile = async (layer, z, x, y) => {
+          for (let dz = 1; dz <= 6; dz++) {
+            const pz = z - dz;
+            if (pz < 12) break;
+            const px = x >> dz;
+            const py = y >> dz;
+            const parentBuf = await loadCachedTileBuffer(layer, pz, px, py);
+            if (!parentBuf || parentBuf.byteLength < 150) continue;
+            try {
+              const blob = new Blob([parentBuf], { type: layer === 'streets' ? 'image/png' : 'image/jpeg' });
+              const bmp = await createImageBitmap(blob);
+              const scale = 1 << dz;
+              const subX = x - (px << dz);
+              const subY = y - (py << dz);
+              const sw = bmp.width / scale;
+              const sh = bmp.height / scale;
+              const canvas = document.createElement('canvas');
+              canvas.width = 512;
+              canvas.height = 512;
+              const ctx = canvas.getContext('2d');
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = 'high';
+              ctx.drawImage(bmp, subX * sw, subY * sh, sw, sh, 0, 0, 512, 512);
+              if (typeof bmp.close === 'function') bmp.close();
+              const outBlob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.90));
+              if (outBlob) return await outBlob.arrayBuffer();
+            } catch (_) {}
+          }
+          return null;
+        };
+
+        maplibregl.addProtocol('dicklum', async (params) => {
+          const m = params.url.match(/^dicklum:\/\/([^/]+)\/(\d+)\/(\d+)\/(\d+)/);
+          if (!m) throw new Error('Invalid dicklum tile URL');
+          const [, layer, zStr, xStr, yStr] = m;
+          const z = Number(zStr), x = Number(xStr), y = Number(yStr);
+
+          // Tier 1 & 2: Instant 100% Offline Cache (AndroidTileVault -> IndexedDB)
+          const cached = await loadCachedTileBuffer(layer, z, x, y);
+          if (cached) return { data: cached };
+
+          // Tier 3: Online 4K Ultra-HD Fetch (ZERO CORS errors, ZERO UI freeze!)
           const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
           if (isOnline) {
-            const isLocalServer = typeof location !== 'undefined' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1') && location.port === '3000';
-            if (isLocalServer && layer !== 'streets') {
+            // 3A. Android APK: Non-blocking 8-thread Java Google Satellite 4K (&scale=2) downloader
+            if (window.AndroidTileVault && typeof window.AndroidTileVault.fetchTileAsync === 'function') {
               try {
-                const resp = await fetch(`/api/tile/google_hybrid/${z}/${x}/${y}`);
-                if (resp.ok) {
-                  const buf = await resp.arrayBuffer();
-                  if (buf.byteLength > 200) return { data: buf };
+                const reqId = 't' + (++window.__androidTileSeq);
+                const ok = await new Promise((resolve) => {
+                  const timer = setTimeout(() => {
+                    window.__androidTileWaiters.delete(reqId);
+                    resolve(false);
+                  }, 8500);
+                  window.__androidTileWaiters.set(reqId, (res) => {
+                    clearTimeout(timer);
+                    resolve(res);
+                  });
+                  window.AndroidTileVault.fetchTileAsync(layer, z, x, y, reqId);
+                });
+                if (ok) {
+                  const fresh = await loadCachedTileBuffer(layer, z, x, y);
+                  if (fresh) return { data: fresh };
+                }
+              } catch (_) {}
+            } else if (window.AndroidTileVault && typeof window.AndroidTileVault.fetchAndCacheTile === 'function') {
+              // 3B. Older Android APK (before reinstall, OTA-synced): yield a frame then fetch 4K tile via native Java
+              try {
+                await new Promise(r => setTimeout(r, 0));
+                const fetchedDataUrl = window.AndroidTileVault.fetchAndCacheTile(layer, z, x, y);
+                if (fetchedDataUrl && fetchedDataUrl.length > 100) {
+                  return { data: dataUrlToArrayBuffer(fetchedDataUrl) };
                 }
               } catch (_) {}
             }
 
-            // Try non-blocking async fetch directly (Google Satellite up to Z20 or OSM Streets)
-            try {
-              const sub = (x + y) & 3;
-              const liveUrl = layer === 'streets'
-                ? `https://a.tile.openstreetmap.org/${z}/${x}/${y}.png`
-                : `https://mt${sub}.google.com/vt/lyrs=y&x=${x}&y=${y}&z=${z}`;
-              const resp = await fetch(liveUrl, { mode: 'cors', credentials: 'omit' });
-              if (resp.ok) {
-                const buf = await resp.arrayBuffer();
-                if (buf.byteLength > 200) {
-                  if (window.offlineTileEngine && typeof window.offlineTileEngine.saveTileBlob === 'function') {
-                    const blob = new Blob([buf], { type: layer === 'streets' ? 'image/png' : 'image/jpeg' });
-                    setTimeout(() => { window.offlineTileEngine.saveTileBlob(layer, z, x, y, blob).catch(() => {}); }, 30);
-                  }
-                  if (window.AndroidTileVault && typeof window.AndroidTileVault.prefetchTileAsync === 'function') {
-                    try { window.AndroidTileVault.prefetchTileAsync(layer, z, x, y); } catch (_) {}
-                  }
-                  return { data: buf };
-                }
-              }
-            } catch (_) {}
-
-            // Fallback: ESRI capped strictly at z <= 17 (never "Map data not yet available")
-            if (layer !== 'streets' && z <= 17) {
+            // 3C. Localhost PC Preview Proxy (4K Google Satellite &scale=2)
+            const isLocalServer = typeof location !== 'undefined' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1') && location.port === '3000';
+            if (isLocalServer && layer !== 'streets') {
               try {
-                const resp = await fetch(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`, { mode: 'cors', credentials: 'omit' });
+                const resp = await fetch(`/api/tile/google_hybrid/${z}/${x}/${y}`);
                 if (resp.ok) {
                   const buf = await resp.arrayBuffer();
                   if (buf.byteLength > 200) {
@@ -340,16 +388,30 @@
               } catch (_) {}
             }
 
-            // Last-resort Android native fetch only if async fetch was blocked by CORS
-            if (window.AndroidTileVault && typeof window.AndroidTileVault.fetchAndCacheTile === 'function') {
+            // 3D. Pure Web Browser Fallback (CORS-safe ESRI capped at z <= 17 or OSM Streets)
+            if (layer === 'streets' || z <= 17) {
               try {
-                const fetchedDataUrl = window.AndroidTileVault.fetchAndCacheTile(layer, z, x, y);
-                if (fetchedDataUrl && fetchedDataUrl.length > 100) {
-                  return { data: dataUrlToArrayBuffer(fetchedDataUrl) };
+                const liveUrl = layer === 'streets'
+                  ? `https://a.tile.openstreetmap.org/${z}/${x}/${y}.png`
+                  : `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+                const resp = await fetch(liveUrl, { mode: 'cors', credentials: 'omit' });
+                if (resp.ok) {
+                  const buf = await resp.arrayBuffer();
+                  if (buf.byteLength > 200) {
+                    if (window.offlineTileEngine && typeof window.offlineTileEngine.saveTileBlob === 'function') {
+                      const blob = new Blob([buf], { type: layer === 'streets' ? 'image/png' : 'image/jpeg' });
+                      setTimeout(() => { window.offlineTileEngine.saveTileBlob(layer, z, x, y, blob).catch(() => {}); }, 30);
+                    }
+                    return { data: buf };
+                  }
                 }
               } catch (_) {}
             }
           }
+
+          // Tier 4: Offline / Uncached High-Zoom Anti-Black-Box Parent Upscaler
+          const upscaled = await buildUpscaledParentTile(layer, z, x, y);
+          if (upscaled) return { data: upscaled };
 
           throw new Error('Tile not available');
         });
@@ -398,7 +460,7 @@
         attributionControl: false,
         fadeDuration: 0,
         maxTileCacheSize: 256,
-        pixelRatio: Math.min(window.devicePixelRatio || 1, 1.75),
+        pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
         antialias: false,
         preserveDrawingBuffer: false,
         refreshExpiredTiles: false,

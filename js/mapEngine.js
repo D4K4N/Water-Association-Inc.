@@ -1015,28 +1015,42 @@ class FieldMapEngine {
         zIndexOffset: type === 'household' ? 400 : (type === 'cluster' ? 200 : 300)
       });
 
-      marker.on('click', (e) => {
-        L.DomEvent.stopPropagation(e);
+      const handlePinTap = (ev, forceDouble = false) => {
+        if (ev) L.DomEvent.stopPropagation(ev);
+        this._suppressMapClickUntil = Date.now() + 450;
         if (marker._suppressNextPinClick) {
           marker._suppressNextPinClick = false;
           return;
         }
         const now = Date.now();
         const isDoubleTap = Boolean(
-          (this._lastTapPinKey === key && (now - (this._lastTapTime || 0)) <= 650) ||
+          forceDouble ||
+          (this._lastTapPinKey === key && (now - (this._lastTapTime || 0)) <= 800) ||
           (this._selectedPinKey === key && this._servingHoverActive)
         );
         this._lastTapPinKey = key;
         this._lastTapTime = now;
-        this.selectPinById(pin.id, pin.type, true, { isDoubleTap, source: 'click' });
+        this.selectPinById(pin.id, pin.type, true, { isDoubleTap, source: forceDouble ? 'dblclick' : 'click' });
+      };
+
+      marker._onQuickPinTap = (ev) => {
+        marker._lastPointerTapAt = Date.now();
+        handlePinTap(ev, false);
+      };
+
+      marker.on('click', (e) => {
+        L.DomEvent.stopPropagation(e);
+        this._suppressMapClickUntil = Date.now() + 450;
+        if (marker._lastPointerTapAt && (Date.now() - marker._lastPointerTapAt) < 350) {
+          return;
+        }
+        handlePinTap(e, false);
       });
 
       marker.on('dblclick', (e) => {
         L.DomEvent.stopPropagation(e);
         L.DomEvent.preventDefault(e);
-        this._lastTapPinKey = key;
-        this._lastTapTime = Date.now();
-        this.selectPinById(pin.id, pin.type, true, { isDoubleTap: true, source: 'dblclick' });
+        handlePinTap(e, true);
       });
 
       marker._pinData = pin;
@@ -1066,6 +1080,7 @@ class FieldMapEngine {
     let activePointerId = null;
     let startClientX = 0;
     let startClientY = 0;
+    let startTapTime = 0;
     let currentLatLng = marker.getLatLng();
 
     const getClientXY = (ev) => {
@@ -1218,7 +1233,21 @@ class FieldMapEngine {
       }
       activePointerId = null;
 
-      if (!isDraggingPin) return;
+      if (!isDraggingPin) {
+        if (ev && ev.type !== 'pointercancel' && ev.type !== 'touchcancel') {
+          const pt = getClientXY(ev);
+          const dist = Math.hypot((pt.x || 0) - startClientX, (pt.y || 0) - startClientY);
+          const elapsed = Date.now() - startTapTime;
+          if (dist < 14 && elapsed < 350 && typeof marker._onQuickPinTap === 'function') {
+            if (ev.cancelable && (ev.pointerType === 'touch' || ev.type === 'touchend')) {
+              ev.preventDefault();
+            }
+            ev.stopPropagation();
+            marker._onQuickPinTap(ev);
+          }
+        }
+        return;
+      }
       isDraggingPin = false;
 
       if (ev && ev.cancelable) ev.preventDefault();
@@ -1262,6 +1291,7 @@ class FieldMapEngine {
 
       // Stop event from bubbling to Leaflet map._container so Leaflet doesn't start panning the map while holding the pin!
       ev.stopPropagation();
+      startTapTime = Date.now();
 
       const pt = getClientXY(ev);
       startClientX = pt.x;
@@ -1673,7 +1703,20 @@ class FieldMapEngine {
       if (typeof opts.onOpenDetails === 'function') {
         const card = el.querySelector('.pin-id-callout');
         if (card) {
+          let lastCardTap = 0;
+          card.addEventListener('click', (ev) => {
+            if (ev.target && ev.target.closest('button')) return;
+            ev.stopPropagation();
+            const now = Date.now();
+            if (now - lastCardTap <= 650) {
+              lastCardTap = 0;
+              opts.onOpenDetails();
+            } else {
+              lastCardTap = now;
+            }
+          });
           card.addEventListener('dblclick', (ev) => {
+            if (ev.target && ev.target.closest('button')) return;
             ev.stopPropagation();
             opts.onOpenDetails();
           });

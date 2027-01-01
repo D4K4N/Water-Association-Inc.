@@ -1141,28 +1141,42 @@
         wrapper.innerHTML = html;
         if (overlapsHouse) wrapper.style.transform = 'translateY(-34px)';
 
-        wrapper.addEventListener('click', (e) => {
-          e.stopPropagation();
+        const handlePinTap = (ev, forceDouble = false) => {
+          if (ev) ev.stopPropagation();
+          this._suppressMapClickUntil = Date.now() + 450;
           if (wrapper._suppressNextPinClick) {
             wrapper._suppressNextPinClick = false;
             return;
           }
           const now = Date.now();
           const isDoubleTap = Boolean(
-            (this._lastTapPinKey === key && (now - (this._lastTapTime || 0)) <= 650) ||
+            forceDouble ||
+            (this._lastTapPinKey === key && (now - (this._lastTapTime || 0)) <= 800) ||
             (this._selectedPinKey === key && this._servingHoverActive)
           );
           this._lastTapPinKey = key;
           this._lastTapTime = now;
-          this.selectPinById(pin.id, pin.type, true, { isDoubleTap, source: 'click' });
+          this.selectPinById(pin.id, pin.type, true, { isDoubleTap, source: forceDouble ? 'dblclick' : 'click' });
+        };
+
+        wrapper._onQuickPinTap = (ev) => {
+          wrapper._lastPointerTapAt = Date.now();
+          handlePinTap(ev, false);
+        };
+
+        wrapper.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this._suppressMapClickUntil = Date.now() + 450;
+          if (wrapper._lastPointerTapAt && (Date.now() - wrapper._lastPointerTapAt) < 350) {
+            return;
+          }
+          handlePinTap(e, false);
         });
 
         wrapper.addEventListener('dblclick', (e) => {
           e.stopPropagation();
           e.preventDefault();
-          this._lastTapPinKey = key;
-          this._lastTapTime = Date.now();
-          this.selectPinById(pin.id, pin.type, true, { isDoubleTap: true, source: 'dblclick' });
+          handlePinTap(e, true);
         });
 
         const marker = new maplibregl.Marker({
@@ -1192,6 +1206,7 @@
       let activePointerId = null;
       let startClientX = 0;
       let startClientY = 0;
+      let startTapTime = 0;
       let currentLngLat = marker.getLngLat();
 
       const getClientXY = (ev) => {
@@ -1332,7 +1347,21 @@
         }
         activePointerId = null;
 
-        if (!isDraggingPin) return;
+        if (!isDraggingPin) {
+          if (ev && ev.type !== 'pointercancel' && ev.type !== 'touchcancel') {
+            const pt = getClientXY(ev);
+            const dist = Math.hypot((pt.x || 0) - startClientX, (pt.y || 0) - startClientY);
+            const elapsed = Date.now() - startTapTime;
+            if (dist < 14 && elapsed < 350 && typeof wrapper._onQuickPinTap === 'function') {
+              if (ev.cancelable && (ev.pointerType === 'touch' || ev.type === 'touchend')) {
+                ev.preventDefault();
+              }
+              ev.stopPropagation();
+              wrapper._onQuickPinTap(ev);
+            }
+          }
+          return;
+        }
         isDraggingPin = false;
 
         if (ev && ev.cancelable) ev.preventDefault();
@@ -1373,6 +1402,7 @@
         const pt = getClientXY(ev);
         startClientX = pt.x;
         startClientY = pt.y;
+        startTapTime = Date.now();
         currentLngLat = marker.getLngLat();
 
         if (ev.pointerId !== undefined) {
@@ -1741,7 +1771,20 @@
       if (typeof opts.onOpenDetails === 'function') {
         const card = calloutEl.querySelector('.pin-id-callout');
         if (card) {
+          let lastCardTap = 0;
+          card.addEventListener('click', (ev) => {
+            if (ev.target && ev.target.closest('button')) return;
+            ev.stopPropagation();
+            const now = Date.now();
+            if (now - lastCardTap <= 650) {
+              lastCardTap = 0;
+              opts.onOpenDetails();
+            } else {
+              lastCardTap = now;
+            }
+          });
           card.addEventListener('dblclick', (ev) => {
+            if (ev.target && ev.target.closest('button')) return;
             ev.stopPropagation();
             ev.preventDefault();
             opts.onOpenDetails();

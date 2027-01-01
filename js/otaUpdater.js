@@ -11,9 +11,9 @@
 
 class DicklumOtaUpdater {
   constructor() {
-    this.localVersion = '4.8.0';
-    this.localBuild = Math.max(Number(localStorage.getItem('dicklum_ota_build_num')) || 0, 48);
-    this.cacheName = 'dicklum-water-v48';
+    this.localVersion = '4.9.0';
+    this.localBuild = Math.max(Number(localStorage.getItem('dicklum_ota_build_num')) || 0, 49);
+    this.cacheName = 'dicklum-water-v49';
     this.otaOverrideCacheName = 'dicklum-ota-override-v1';
     this.githubRepo = 'D4K4N/Water-Association-Inc.';
     this.githubBranch = 'main';

@@ -96,7 +96,7 @@ class WaterBillingApp {
         layer: 'google_hybrid'
       });
 
-      this.mapEngine.selectPinCallback = (pin) => this.handlePinSelect(pin);
+      this.mapEngine.selectPinCallback = (pin, meta) => this.handlePinSelect(pin, meta);
       this.mapEngine.dropPinCallback = (lat, lng) => this.handleMapTapToPin(lat, lng);
       this.mapEngine.movePinCallback = (pin, lat, lng) => this.handlePinMove(pin, lat, lng);
       this.mapEngine.pinMoveEnabled = this.pinMoveEnabled;
@@ -140,6 +140,17 @@ class WaterBillingApp {
 
     // 7. Render initial pins, routes, and lists
     this.syncPinsToMap();
+    // Apply active field mode map visibility: Reading Mode -> Water Meters only, Serve Bill Mode -> Households only
+    if (this.mapEngine) {
+      const initialFilter = this.fieldWorkMode === 'serving' ? 'household' : 'meter';
+      this.mapEngine.setFilter(initialFilter);
+      const typeSeg = document.getElementById('map-type-segment');
+      if (typeSeg) {
+        typeSeg.querySelectorAll('.type-seg-btn').forEach(b => {
+          b.classList.toggle('active', b.dataset.type === initialFilter);
+        });
+      }
+    }
     this.syncRoutesToMap();
     this.renderConsumerList();
     this.renderBillingList();
@@ -654,6 +665,14 @@ class WaterBillingApp {
     const map = this.getBillDeliveriesMap();
     const rec = map[consumer.id];
     if (rec && (rec.status === 'served' || rec.status === 'no_bill')) {
+      // Automatically remove the "Done Served" checkmark after 2 weeks (14 days)
+      if (rec.status === 'served' && rec.updatedAt) {
+        const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
+        const ts = new Date(rec.updatedAt).getTime();
+        if (!isNaN(ts) && (Date.now() - ts) >= TWO_WEEKS_MS) {
+          return { status: 'pending', channel: null, updatedAt: null, expired: true };
+        }
+      }
       return {
         status: rec.status,
         channel: rec.channel || 'house',
@@ -743,19 +762,36 @@ class WaterBillingApp {
       nearestBtn.textContent = next === 'serving' ? 'Serve Now' : 'Read Now';
     }
 
+    // Auto-filter map pins by mode: Reading Mode -> Water Meters only, Serve Bill Mode -> Households only
+    const targetPinFilter = next === 'serving' ? 'household' : 'meter';
+    if (this.mapEngine) {
+      this.mapEngine.clearSelectedPin();
+      this.mapEngine.setFilter(targetPinFilter);
+    }
+    const typeSeg = document.getElementById('map-type-segment');
+    if (typeSeg) {
+      typeSeg.querySelectorAll('.type-seg-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.type === targetPinFilter);
+      });
+    }
+    if (next === 'serving') {
+      this.closeConsumerSheet();
+      this.closeClusterSheet();
+    }
+
     this.syncPinsToMap();
     if (this.mapEngine && this.mapEngine.userGps) {
       this.updateNearestUnreadMeterCard(this.mapEngine.userGps.lat, this.mapEngine.userGps.lng);
     }
-    if (this.activeConsumer) {
+    if (this.activeConsumer && next !== 'serving') {
       this.renderSheetBillServingPanel(this.activeConsumer, this.activeMeter);
     }
 
     this.showToast(
       next === 'serving'
-        ? 'Serve Bill Mode ON — Green ✓ = Served, Orange = Walay Bill, Teal = Pending.'
-        : 'Reading Mode ON — Green ✓ = Read, Amber = Issue, Blue/Teal = Unread.',
-      2400
+        ? 'Serve Bill Mode ON — Households only. Tap a house to preview, double-tap to open details.'
+        : 'Reading Mode ON — Water Meters only shown on map.',
+      2800
     );
   }
 
@@ -1171,7 +1207,102 @@ class WaterBillingApp {
     this.mapEngine.setSavedRoutes(this.cachedRoutes);
   }
 
-  handlePinSelect(pin) {
+  _getPinCalloutInfo(pin, preferredName = '') {
+    if (!pin) return { matchedName: preferredName || 'Selected Pin', allNames: [], meterNo: '' };
+    const d = pin.data || {};
+    if (pin.type === 'household') {
+      const c = this.cachedConsumers.find(x => x.id === (d.consumerId || pin.id));
+      const members = c ? this.getHouseConsumers(c) : [];
+      const allNames = members.map(m => m.name).filter(Boolean);
+      const matchedName = preferredName || (c ? c.name : (d.name || pin.title || 'Household'));
+      return { matchedName, allNames, meterNo: '' };
+    }
+    if (pin.type === 'cluster') {
+      const meters = Array.isArray(d.meters) ? d.meters : this.cachedMeters.filter(m => m.clusterId === (d.clusterId || pin.id));
+      const allNames = meters.map(m => {
+        const con = this.cachedConsumers.find(c => c.id === m.consumerId);
+        const nm = (con && con.name) ? con.name : (m.ownerName || m.meterNo || 'Meter');
+        return m.meterNo && nm !== m.meterNo ? `${nm} (${m.meterNo})` : nm;
+      }).filter(Boolean);
+      const matchedName = preferredName || d.ownerSummary || d.name || pin.title || 'Clustered Meters';
+      return { matchedName, allNames, meterNo: '' };
+    }
+    // Single water meter
+    const con = this.cachedConsumers.find(c => c.id === d.consumerId);
+    const matchedName = preferredName || (con && con.name) || d.ownerName || d.name || d.meterNo || 'Water Meter';
+    return { matchedName, allNames: [matchedName], meterNo: d.meterNo || '' };
+  }
+
+  handlePinSelect(pin, meta = {}) {
+    if (!pin) return;
+    const isServingMode = this.fieldWorkMode === 'serving';
+    const calloutInfo = this._getPinCalloutInfo(pin, meta.matchedName || '');
+
+    // Serving Bill Mode: single-tap or search on a household cleanly hovers & shows the floating name callout
+    // with a quick "Done Served" toggle (auto-expires after 2 weeks) WITHOUT rolling up the bottom sheet;
+    // double-tap opens the full details bottom sheet!
+    if (isServingMode && pin.type === 'household') {
+      const houseConsumer = this.cachedConsumers.find(c => c.id === pin.data.consumerId) || null;
+      const delivSummary = houseConsumer ? this.getHouseDeliverySummary(houseConsumer) : null;
+      const activeIds = delivSummary
+        ? delivSummary.members.filter(m => !this._isConsumerCutOff(m)).map(m => m.id)
+        : [];
+      const isServed = Boolean(delivSummary && delivSummary.state === 'done');
+      const serveAction = activeIds.length > 0 ? {
+        isServed,
+        label: isServed ? 'Done Served · Undo' : 'Done Served',
+        onToggle: async () => {
+          const nextStatus = isServed ? 'pending' : 'served';
+          await this.setBillDeliveryStatus(activeIds, nextStatus, 'house');
+          const refreshedPin = (this.mapEngine && this.mapEngine._pins)
+            ? (this.mapEngine._pins.find(p => String(p.id) === String(pin.id) && p.type === 'household') || pin)
+            : pin;
+          this.handlePinSelect(refreshedPin, { ...meta, isDoubleTap: false });
+        }
+      } : null;
+
+      if (!meta.isDoubleTap) {
+        this.closeConsumerSheet();
+        this.closeClusterSheet();
+        if (this.mapEngine) {
+          this.mapEngine._servingHoverActive = true;
+          this.mapEngine.showPinCallout(pin, {
+            matchedName: calloutInfo.matchedName,
+            allNames: calloutInfo.allNames,
+            serveAction,
+            hint: 'Double-tap house icon to open details',
+            onOpenDetails: () => {
+              this.mapEngine._servingHoverActive = false;
+              this.openConsumerSheet(pin.data.consumerId, null, 'household');
+            }
+          });
+        }
+        return;
+      }
+      if (this.mapEngine) {
+        this.mapEngine._servingHoverActive = false;
+        this.mapEngine.showPinCallout(pin, {
+          matchedName: calloutInfo.matchedName,
+          allNames: calloutInfo.allNames,
+          serveAction
+        });
+      }
+      this.openConsumerSheet(pin.data.consumerId, null, 'household');
+      return;
+    }
+
+    // Reading Mode / Water Meters & Clusters: always show clear pointer callout + beacon on search
+    // so the reader instantly sees WHICH exact meter icon holds the searched name (even in clusters!)
+    if (this.mapEngine && meta.source === 'search') {
+      this.mapEngine.showPinCallout(pin, {
+        matchedName: calloutInfo.matchedName,
+        allNames: calloutInfo.allNames,
+        meterNo: meta.matchedMeterNo || calloutInfo.meterNo
+      });
+    } else if (this.mapEngine) {
+      this.mapEngine.clearPinCallout();
+    }
+
     if (pin.type === 'cluster') {
       this.openClusterSheet(pin.data.clusterId);
     } else if (pin.type === 'meter') {
@@ -1692,46 +1823,41 @@ class WaterBillingApp {
     const periodLabel = this.activeBillingPeriod || this.getActiveDeliveryPeriodKey();
     const esc = (s) => String(s || '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
-    const headerBadgeColor = summary.state === 'done' ? '#16A34A'
-      : (summary.state === 'no_bill' ? '#EA580C'
-      : (summary.state === 'partial' ? '#D97706'
-      : (summary.state === 'cutoff' ? '#DC2626' : '#0284C7')));
-
-    const headerBadgeText = summary.state === 'done' ? `✓ Served (${summary.servedCount}/${summary.activeTotal})`
-      : (summary.state === 'no_bill' ? `⚠ Walay Bill (${summary.noBillCount})`
+    const headerBadgeText = summary.state === 'done' ? `Served (${summary.servedCount}/${summary.activeTotal})`
+      : (summary.state === 'no_bill' ? `No Bill (${summary.noBillCount})`
       : (summary.state === 'partial' ? `Partial (${summary.servedCount}/${summary.activeTotal})`
-      : (summary.state === 'cutoff' ? 'CUT-OFF' : `Pending (${summary.activeTotal})`)));
+      : (summary.state === 'cutoff' ? 'Cut-off' : `Pending (${summary.activeTotal})`)));
 
     const rowsHtml = members.map((m, idx) => {
       const st = this.getConsumerDeliveryState(m);
       const isPrimary = idx === 0;
       const isCut = st.status === 'cutoff';
       const channelTag = st.status === 'served' && st.channel === 'road'
-        ? ' <span style="font-size:9.5px;padding:1px 5px;border-radius:999px;background:#0284C7;color:#FFF;font-weight:700;">Sa Dalan</span>'
+        ? ' <span style="font-size:9.5px;padding:1px 6px;border-radius:4px;background:rgba(255,255,255,0.08);color:#CBD5E1;font-weight:600;">Sa Dalan</span>'
         : '';
       const statusPill = isCut
-        ? '<span style="font-size:10px;color:#F87171;font-weight:700;">CUT-OFF</span>'
+        ? '<span style="font-size:10.5px;color:#94A3B8;font-weight:600;">Cut-off</span>'
         : (st.status === 'served'
-          ? `<span style="font-size:10px;color:#4ADE80;font-weight:700;">✓ Served</span>${channelTag}`
+          ? `<span style="font-size:10.5px;color:#E2E8F0;font-weight:600;">Served</span>${channelTag}`
           : (st.status === 'no_bill'
-            ? '<span style="font-size:10px;color:#FB923C;font-weight:700;">⚠ Walay Bill</span>'
-            : '<span style="font-size:10px;color:#94A3B8;font-weight:600;">Pending</span>'));
+            ? '<span style="font-size:10.5px;color:#CBD5E1;font-weight:600;">No Bill</span>'
+            : '<span style="font-size:10.5px;color:#94A3B8;font-weight:500;">Pending</span>'));
 
       const actionsHtml = isCut
         ? '<span style="font-size:10px;color:#94A3B8;">Exempt</span>'
         : `
-          <div style="display:flex;align-items:center;gap:4px;">
-            <button type="button" class="member-act-btn ${st.status === 'served' ? 'active-served' : ''}" data-deliv-action="served" data-cid="${m.id}" title="Mark Bill Served">✓ Served</button>
-            <button type="button" class="member-act-btn ${st.status === 'no_bill' ? 'active-nobill' : ''}" data-deliv-action="no_bill" data-cid="${m.id}" title="Mark Walay Bill (Wala na-print)">⚠ No Bill</button>
-            ${st.status !== 'pending' ? `<button type="button" class="member-act-btn" data-deliv-action="pending" data-cid="${m.id}" title="Reset to Pending">↺</button>` : ''}
-            ${!isPrimary ? `<button type="button" class="member-act-btn" data-unlink-cid="${m.id}" title="Remove from this drop-off house" style="color:#F87171;">×</button>` : ''}
+          <div style="display:flex;align-items:center;gap:5px;">
+            <button type="button" class="member-act-btn ${st.status === 'served' ? 'active-served' : ''}" data-deliv-action="served" data-cid="${m.id}" title="Mark Bill Served">Served</button>
+            <button type="button" class="member-act-btn ${st.status === 'no_bill' ? 'active-nobill' : ''}" data-deliv-action="no_bill" data-cid="${m.id}" title="Mark Walay Bill (Wala na-print)">No Bill</button>
+            ${st.status !== 'pending' ? `<button type="button" class="member-act-btn" data-deliv-action="pending" data-cid="${m.id}" title="Reset to Pending">Reset</button>` : ''}
+            ${!isPrimary ? `<button type="button" class="member-act-btn" data-unlink-cid="${m.id}" title="Remove from this drop-off house">Remove</button>` : ''}
           </div>
         `;
 
       return `
         <div class="house-member-row status-${st.status}">
           <div style="min-width:0;flex:1;">
-            <div style="font-size:12px;font-weight:700;color:#F8FAFC;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(m.name)}</div>
+            <div style="font-size:12.5px;font-weight:600;color:#F8FAFC;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(m.name)}</div>
             <div style="display:flex;align-items:center;gap:6px;margin-top:1px;">${statusPill}</div>
           </div>
           ${actionsHtml}
@@ -1740,14 +1866,14 @@ class WaterBillingApp {
     }).join('');
 
     panel.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:7px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
         <div style="display:flex;align-items:center;gap:6px;">
-          <span style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.03em;color:#E2E8F0;">Bill Serving (${esc(periodLabel)})</span>
-          <span style="font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;background:${headerBadgeColor};color:#FFF;">${headerBadgeText}</span>
+          <span style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#CBD5E1;">Bill Serving (${esc(periodLabel)})</span>
+          <span style="font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:6px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);color:#E2E8F0;">${headerBadgeText}</span>
         </div>
         <div style="display:flex;align-items:center;gap:5px;">
-          ${isMulti && activeIds.length > 0 ? `<button type="button" id="btn-house-serve-all" class="btn btn-xs btn-primary" style="background:#16A34A;border-color:#16A34A;font-weight:800;padding:4px 8px;">✓ Serve ALL (${activeIds.length})</button>` : ''}
-          <button type="button" id="btn-house-toggle-add-name" class="btn btn-xs btn-outline" style="font-size:10.5px;padding:3px 7px;border-color:rgba(56,189,248,0.45);color:#38BDF8;font-weight:700;">+ Add Name</button>
+          ${isMulti && activeIds.length > 0 ? `<button type="button" id="btn-house-serve-all" class="btn btn-xs btn-outline" style="font-size:10.5px;padding:4px 8px;border-color:rgba(255,255,255,0.18);color:#F8FAFC;font-weight:600;">Serve All (${activeIds.length})</button>` : ''}
+          <button type="button" id="btn-house-toggle-add-name" class="btn btn-xs btn-outline" style="font-size:10.5px;padding:3px 8px;border-color:rgba(255,255,255,0.16);color:#CBD5E1;font-weight:600;">+ Add Name</button>
         </div>
       </div>
       <div style="display:flex;flex-direction:column;gap:5px;max-height:170px;overflow-y:auto;">
@@ -6575,12 +6701,16 @@ class WaterBillingApp {
         });
       }
     }
-    if (this.mapEngine._filter && this.mapEngine._filter !== 'all' && this.mapEngine._filter !== pinType) {
-      this.mapEngine.setFilter('all');
+    const activeFilter = this.mapEngine._filterMode || 'all';
+    const isHiddenByFilter = (activeFilter === 'household' && pinType !== 'household') ||
+                             (activeFilter === 'meter' && pinType !== 'meter' && pinType !== 'cluster');
+    if (isHiddenByFilter) {
+      const nextFilter = pinType === 'household' ? 'household' : 'meter';
+      this.mapEngine.setFilter(nextFilter);
       const typeSegment = document.getElementById('map-type-segment');
       if (typeSegment) {
         typeSegment.querySelectorAll('.type-seg-btn').forEach(b => {
-          b.classList.toggle('active', b.dataset.type === 'all');
+          b.classList.toggle('active', b.dataset.type === nextFilter);
         });
       }
     }
@@ -6590,17 +6720,22 @@ class WaterBillingApp {
       this.mapEngine.panTo(lat, lng, 19);
     }
 
-    // Highlight / hover the pin on the map and open its bottom sheet
+    // Highlight / hover the exact matched pin with beacon + floating name pointer callout
     setTimeout(() => {
       if (pinType === 'cluster' && meterId) {
         this._activeClusterMeterId = meterId;
       }
       if (pinId && pinType) {
-        this.mapEngine.selectPinById(pinId, pinType);
-      } else if (consumerId) {
+        this.mapEngine.selectPinById(pinId, pinType, true, {
+          source: 'search',
+          isDoubleTap: false,
+          matchedName: name || '',
+          matchedMeterNo: match.meter ? match.meter.meterNo : ''
+        });
+      } else if (consumerId && this.fieldWorkMode !== 'serving') {
         this.openConsumerSheet(consumerId, meterId || null);
       }
-    }, 120);
+    }, 140);
 
     if (name) {
       this.showToast(`Located ${name}${zone ? ' • ' + this.shortZoneLabel(zone) : ''}`, 1800);
@@ -6643,19 +6778,33 @@ class WaterBillingApp {
 
           if (bestScore > 0) {
             const hasHouseCoords = Boolean(c.householdLat && c.householdLng);
+            // Also check if this consumer is a secondary name on a multi-name drop-off house!
+            const hostHouse = !hasHouseCoords
+              ? this.cachedConsumers.find(h => h.householdLat && h.householdLng && Array.isArray(h.linkedConsumerIds) && h.linkedConsumerIds.includes(c.id))
+              : null;
+            const effectiveHouse = hasHouseCoords ? c : hostHouse;
+            const hasAnyHouse = Boolean(effectiveHouse && effectiveHouse.householdLat && effectiveHouse.householdLng);
             const hasMeterCoords = Boolean(meter && meter.meterLat && meter.meterLng);
-            const preferMeter = (!hasHouseCoords && hasMeterCoords) || (meterScore > nameScore && hasMeterCoords);
+            const preferMeter = this.fieldWorkMode === 'reading'
+              ? hasMeterCoords
+              : ((!hasAnyHouse && hasMeterCoords) || (meterScore > nameScore && hasMeterCoords));
             const isClusteredMeter = Boolean(preferMeter && meter && meter.isClustered && meter.clusterId);
             const pinType = isClusteredMeter ? 'cluster' : (preferMeter ? 'meter' : 'household');
-            const pinId = isClusteredMeter ? meter.clusterId : (preferMeter && meter ? meter.id : c.id);
-            const lat = preferMeter ? Number(meter.meterLat) : Number(c.householdLat || (meter && meter.meterLat) || 0);
-            const lng = preferMeter ? Number(meter.meterLng) : Number(c.householdLng || (meter && meter.meterLng) || 0);
+            const pinId = isClusteredMeter
+              ? meter.clusterId
+              : (preferMeter && meter ? meter.id : (effectiveHouse ? effectiveHouse.id : c.id));
+            const lat = preferMeter
+              ? Number(meter.meterLat)
+              : Number((effectiveHouse && effectiveHouse.householdLat) || (meter && meter.meterLat) || 0);
+            const lng = preferMeter
+              ? Number(meter.meterLng)
+              : Number((effectiveHouse && effectiveHouse.householdLng) || (meter && meter.meterLng) || 0);
 
             matches.push({
               score: bestScore,
               consumer: c,
               meter,
-              consumerId: c.id,
+              consumerId: effectiveHouse ? effectiveHouse.id : c.id,
               meterId: meter ? meter.id : '',
               pinId,
               pinType,
@@ -6667,21 +6816,23 @@ class WaterBillingApp {
           }
         });
 
-        // Check standalone / unassigned meters
+        // Check standalone / unassigned meters (match both meterNo and ownerName)
         this.cachedMeters.forEach(m => {
-          const ms = !m.consumerId ? fuzzyTokenScore(m.meterNo, q) : 0;
+          if (m.consumerId) return;
+          const ms = Math.max(fuzzyTokenScore(m.meterNo, q), fuzzyTokenScore(m.ownerName, q));
           if (ms > 0) {
+            const isClustered = Boolean(m.isClustered && m.clusterId);
             matches.push({
               score: ms,
               consumer: null,
               meter: m,
               consumerId: '',
               meterId: m.id,
-              pinId: m.id,
-              pinType: 'meter',
+              pinId: isClustered ? m.clusterId : m.id,
+              pinType: isClustered ? 'cluster' : 'meter',
               lat: Number(m.meterLat || 0),
               lng: Number(m.meterLng || 0),
-              name: `Meter ${m.meterNo}`,
+              name: m.ownerName ? `${m.ownerName} (${m.meterNo})` : `Meter ${m.meterNo}`,
               zone: m.zone || 'Dicklum'
             });
           }

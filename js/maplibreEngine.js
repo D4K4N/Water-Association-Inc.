@@ -619,7 +619,7 @@
           this._suppressMapClickUntil = Date.now() + 600;
           if (coords) {
             this._map.flyTo({ center: coords, zoom: 18, duration: 450 });
-            setTimeout(() => this.selectPinById(props.id, props.type), 480);
+            setTimeout(() => this.selectPinById(props.id, props.type, true, { isDoubleTap: false, source: 'click' }), 480);
           }
         });
       }
@@ -1147,7 +1147,22 @@
             wrapper._suppressNextPinClick = false;
             return;
           }
-          this.selectPinById(pin.id, pin.type);
+          const now = Date.now();
+          const isDoubleTap = Boolean(
+            (this._lastTapPinKey === key && (now - (this._lastTapTime || 0)) <= 650) ||
+            (this._selectedPinKey === key && this._servingHoverActive)
+          );
+          this._lastTapPinKey = key;
+          this._lastTapTime = now;
+          this.selectPinById(pin.id, pin.type, true, { isDoubleTap, source: 'click' });
+        });
+
+        wrapper.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          this._lastTapPinKey = key;
+          this._lastTapTime = Date.now();
+          this.selectPinById(pin.id, pin.type, true, { isDoubleTap: true, source: 'dblclick' });
         });
 
         const marker = new maplibregl.Marker({
@@ -1579,6 +1594,10 @@
         ? `<span class="pin-cluster-dot-count">${mCount}</span>`
         : '';
 
+      const servedCheckBadge = (type === 'household' && isServingMode && delivState === 'done')
+        ? `<span class="pin-served-check" aria-label="Done Served"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>`
+        : '';
+
       const iconClass = type === 'cluster' ? 'pin-icon pin-icon-cluster' : 'pin-icon';
 
       return `
@@ -1591,6 +1610,7 @@
           <div class="pin-body" style="background:${effectiveAccent};">
             <span class="${iconClass}">${svgIcon}</span>
             ${clusterDotBadge}
+            ${servedCheckBadge}
           </div>
           <div class="pin-tail" style="border-top-color:${effectiveAccent};"></div>
           <div class="pin-drag-crosshair"></div>
@@ -1610,8 +1630,137 @@
       });
     }
 
+    clearPinCallout() {
+      if (this._calloutMarker) {
+        try { this._calloutMarker.remove(); } catch (_) {}
+      }
+      this._calloutMarker = null;
+      if (this._beaconMarker) {
+        try { this._beaconMarker.remove(); } catch (_) {}
+      }
+      this._beaconMarker = null;
+      if (this._container) this._container.classList.remove('has-pin-callout');
+    }
+
+    /**
+     * Renders a clean, minimal pointer callout + subtle target ring directly above
+     * the exact searched or hovered pin (zero emojis, crisp inline SVGs).
+     */
+    showPinCallout(pin, opts = {}) {
+      if (!this._map || !pin || typeof maplibregl === 'undefined') return;
+      this.clearPinCallout();
+
+      const lat = Number(pin.lat);
+      const lng = Number(pin.lng);
+      if (isNaN(lat) || isNaN(lng)) return;
+
+      const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const type = pin.type || 'household';
+      const svgHouse = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>';
+      const svgMeter = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.7c3.6 4.2 6 7.5 6 10.8a6 6 0 0 1-12 0c0-3.3 2.4-6.6 6-10.8z"/></svg>';
+      const svgCluster = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>';
+      const svgClose = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+
+      const typeMeta = type === 'cluster'
+        ? { label: `Meter Cluster · ${(pin.data && pin.data.meterCount) || (opts.allNames ? opts.allNames.length : 2)}`, icon: svgCluster, color: '#A78BFA', cls: 'callout-cluster' }
+        : (type === 'meter'
+          ? { label: 'Water Meter', icon: svgMeter, color: '#38BDF8', cls: 'callout-meter' }
+          : { label: 'Household', icon: svgHouse, color: '#2DD4BF', cls: 'callout-house' });
+
+      const matchedName = opts.matchedName || pin.title || (pin.data && (pin.data.name || pin.data.ownerSummary)) || 'Selected Pin';
+      const meterNo = opts.meterNo || (pin.data && pin.data.meterNo) || '';
+      const allNames = Array.isArray(opts.allNames) ? opts.allNames.filter(Boolean) : [];
+      const matchedNorm = String(matchedName).trim().toLowerCase();
+
+      let othersHtml = '';
+      if (allNames.length > 1) {
+        const others = allNames.filter(n => String(n).trim().toLowerCase() !== matchedNorm);
+        if (others.length > 0) {
+          const shown = others.slice(0, 3).map(n => `<span class="callout-other-chip">${esc(n)}</span>`).join('');
+          const more = others.length > 3 ? `<span class="callout-more-chip">+${others.length - 3} more</span>` : '';
+          othersHtml = `<div class="callout-others-row"><span class="callout-others-lbl">Also at this pin (${allNames.length})</span><div class="callout-others-list">${shown}${more}</div></div>`;
+        }
+      }
+
+      const svgCheck = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+      const serveActionHtml = (opts.serveAction && typeof opts.serveAction.onToggle === 'function')
+        ? `<div class="callout-actions-row"><button type="button" class="callout-serve-btn ${opts.serveAction.isServed ? 'is-served' : ''}">${svgCheck}<span>${esc(opts.serveAction.label || 'Done Served')}</span></button></div>`
+        : '';
+
+      const hintHtml = opts.hint
+        ? `<div class="callout-hint-row">${esc(opts.hint)}</div>`
+        : '';
+
+      if (this._container) this._container.classList.add('has-pin-callout');
+
+      // 1. Subtle target pulse ring around the exact pin
+      const beaconEl = document.createElement('div');
+      beaconEl.className = 'pin-target-beacon-wrap';
+      beaconEl.style.zIndex = '9400';
+      beaconEl.innerHTML = `<div class="pin-target-beacon ${typeMeta.cls}" style="--beacon-color:${typeMeta.color};"></div>`;
+      this._beaconMarker = new maplibregl.Marker({
+        element: beaconEl,
+        anchor: 'center',
+        offset: [0, -16]
+      }).setLngLat([lng, lat]).addTo(this._map);
+
+      // 2. Clean floating pointer card above the pin tip
+      const calloutEl = document.createElement('div');
+      calloutEl.className = 'pin-id-callout-wrap';
+      calloutEl.style.zIndex = '9900';
+      calloutEl.innerHTML = `
+        <div class="pin-id-callout pin-id-callout-ml ${typeMeta.cls}" style="--callout-accent:${typeMeta.color};">
+          <div class="callout-top-row">
+            <span class="callout-type-pill">${typeMeta.icon}<span>${esc(typeMeta.label)}</span></span>
+            ${meterNo ? `<span class="callout-meter-no">${esc(meterNo)}</span>` : ''}
+            <button type="button" class="callout-close-btn" aria-label="Close">${svgClose}</button>
+          </div>
+          <div class="callout-matched-name">${esc(matchedName)}</div>
+          ${othersHtml}
+          ${serveActionHtml}
+          ${hintHtml}
+          <div class="callout-arrow"></div>
+        </div>
+      `;
+
+      calloutEl.addEventListener('click', (ev) => ev.stopPropagation());
+      const closeBtn = calloutEl.querySelector('.callout-close-btn');
+      if (closeBtn) {
+        closeBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          this.clearSelectedPin();
+        });
+      }
+      const serveBtn = calloutEl.querySelector('.callout-serve-btn');
+      if (serveBtn && opts.serveAction && typeof opts.serveAction.onToggle === 'function') {
+        serveBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          opts.serveAction.onToggle();
+        });
+      }
+      if (typeof opts.onOpenDetails === 'function') {
+        const card = calloutEl.querySelector('.pin-id-callout');
+        if (card) {
+          card.addEventListener('dblclick', (ev) => {
+            ev.stopPropagation();
+            ev.preventDefault();
+            opts.onOpenDetails();
+          });
+        }
+      }
+
+      this._calloutMarker = new maplibregl.Marker({
+        element: calloutEl,
+        anchor: 'bottom',
+        offset: [0, -44]
+      }).setLngLat([lng, lat]).addTo(this._map);
+    }
+
     clearSelectedPin() {
       this._selectedPinKey = null;
+      this._lastTapPinKey = null;
+      this._servingHoverActive = false;
+      this.clearPinCallout();
       document.querySelectorAll('.map-pin.selected, .map-pin.search-hovered').forEach(el => {
         el.classList.remove('selected', 'search-hovered');
         const wrapper = el.closest('.maplibregl-marker') || el.closest('.custom-map-pin-wrap');
@@ -1619,13 +1768,13 @@
       });
     }
 
-    selectPinById(id, type, isSearchHighlight = true) {
+    selectPinById(id, type, isSearchHighlight = true, meta = {}) {
       const pin = this._pins.find(p => String(p.id) === String(id) && (!type || p.type === type));
       this._selectedPinKey = `${id}_${type || (pin ? pin.type : '')}`;
       this._applyPinSelectionDOM(id, type || (pin ? pin.type : ''), isSearchHighlight);
 
       if (pin && this.selectPinCallback) {
-        this.selectPinCallback(pin);
+        this.selectPinCallback(pin, meta);
       }
     }
 

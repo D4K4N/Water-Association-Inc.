@@ -1,8 +1,8 @@
 {
   "appName": "Dicklum Water Billing & Field Operations",
-  "version": "4.9.0",
-  "buildNumber": 49,
-  "cacheName": "dicklum-water-v49",
+  "version": "5.0.0",
+  "buildNumber": 50,
+  "cacheName": "dicklum-water-v50",
   "releasedAt": "2026-12-03T21:58:00+08:00",
   "githubRepo": "D4K4N/Water-Association-Inc.",
   "githubBranch": "main",

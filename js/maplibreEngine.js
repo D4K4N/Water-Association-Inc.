@@ -287,20 +287,8 @@
             } catch (_) {}
           }
 
-          // 3. Online Native Java Google Satellite Hybrid Fetch (ZERO CORS! Crisp up to Zoom 20, NEVER "Map data not yet available"!)
+          // 3. Online Fetch (100% NON-BLOCKING async fetch first -> zero UI freeze while zooming!)
           const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-          if (isOnline && window.AndroidTileVault && typeof window.AndroidTileVault.fetchAndCacheTile === 'function') {
-            try {
-              const fetchedDataUrl = window.AndroidTileVault.fetchAndCacheTile(layer, z, x, y);
-              if (fetchedDataUrl && fetchedDataUrl.length > 100) {
-                return { data: dataUrlToArrayBuffer(fetchedDataUrl) };
-              }
-            } catch (_) {}
-          }
-
-          // 4. Online PC/Browser Fallback:
-          //    - On localhost:3000, use local Google Satellite proxy (/api/tile/google_hybrid/...)
-          //    - Otherwise use ESRI capped STRICTLY at z <= 17 (NEVER request Z18/Z19 from ESRI -> ZERO "Map data not yet available" tiles!)
           if (isOnline) {
             const isLocalServer = typeof location !== 'undefined' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1') && location.port === '3000';
             if (isLocalServer && layer !== 'streets') {
@@ -313,19 +301,53 @@
               } catch (_) {}
             }
 
-            if (layer === 'streets' || z <= 17) {
+            // Try non-blocking async fetch directly (Google Satellite up to Z20 or OSM Streets)
+            try {
+              const sub = (x + y) & 3;
               const liveUrl = layer === 'streets'
                 ? `https://a.tile.openstreetmap.org/${z}/${x}/${y}.png`
-                : `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+                : `https://mt${sub}.google.com/vt/lyrs=y&x=${x}&y=${y}&z=${z}`;
               const resp = await fetch(liveUrl, { mode: 'cors', credentials: 'omit' });
               if (resp.ok) {
                 const buf = await resp.arrayBuffer();
-                if (window.offlineTileEngine && typeof window.offlineTileEngine.saveTileBlob === 'function') {
-                  const blob = new Blob([buf], { type: layer === 'streets' ? 'image/png' : 'image/jpeg' });
-                  setTimeout(() => { window.offlineTileEngine.saveTileBlob(layer, z, x, y, blob).catch(() => {}); }, 20);
+                if (buf.byteLength > 200) {
+                  if (window.offlineTileEngine && typeof window.offlineTileEngine.saveTileBlob === 'function') {
+                    const blob = new Blob([buf], { type: layer === 'streets' ? 'image/png' : 'image/jpeg' });
+                    setTimeout(() => { window.offlineTileEngine.saveTileBlob(layer, z, x, y, blob).catch(() => {}); }, 30);
+                  }
+                  if (window.AndroidTileVault && typeof window.AndroidTileVault.prefetchTileAsync === 'function') {
+                    try { window.AndroidTileVault.prefetchTileAsync(layer, z, x, y); } catch (_) {}
+                  }
+                  return { data: buf };
                 }
-                return { data: buf };
               }
+            } catch (_) {}
+
+            // Fallback: ESRI capped strictly at z <= 17 (never "Map data not yet available")
+            if (layer !== 'streets' && z <= 17) {
+              try {
+                const resp = await fetch(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`, { mode: 'cors', credentials: 'omit' });
+                if (resp.ok) {
+                  const buf = await resp.arrayBuffer();
+                  if (buf.byteLength > 200) {
+                    if (window.offlineTileEngine && typeof window.offlineTileEngine.saveTileBlob === 'function') {
+                      const blob = new Blob([buf], { type: 'image/jpeg' });
+                      setTimeout(() => { window.offlineTileEngine.saveTileBlob(layer, z, x, y, blob).catch(() => {}); }, 30);
+                    }
+                    return { data: buf };
+                  }
+                }
+              } catch (_) {}
+            }
+
+            // Last-resort Android native fetch only if async fetch was blocked by CORS
+            if (window.AndroidTileVault && typeof window.AndroidTileVault.fetchAndCacheTile === 'function') {
+              try {
+                const fetchedDataUrl = window.AndroidTileVault.fetchAndCacheTile(layer, z, x, y);
+                if (fetchedDataUrl && fetchedDataUrl.length > 100) {
+                  return { data: dataUrlToArrayBuffer(fetchedDataUrl) };
+                }
+              } catch (_) {}
             }
           }
 
@@ -375,6 +397,7 @@
         touchZoomRotate: true,
         attributionControl: false,
         fadeDuration: 0,
+        maxTileCacheSize: 256,
         pixelRatio: Math.min(window.devicePixelRatio || 1, 1.75),
         antialias: false,
         preserveDrawingBuffer: false,
@@ -423,12 +446,33 @@
       this._map.on('style.load', () => {
         this._initVectorLayers();
         this._renderDicklumBoundary();
+        this._renderAllPins();
         if (this._activeRoutePts) this.setActiveRoute(this._activeRoutePts);
         if (this._savedRoutes) this.setSavedRoutes(this._savedRoutes);
       });
 
       this._map.on('click', (e) => {
         if (this._suppressMapClickUntil && Date.now() < this._suppressMapClickUntil) return;
+        const hit = this._queryPinAtPoint(e.point);
+        if (hit) {
+          const z = this._map.getZoom();
+          if (z < 15.2 && hit.coords) {
+            this._suppressMapClickUntil = Date.now() + 550;
+            this._map.flyTo({ center: hit.coords, zoom: 17.5, duration: 400 });
+            setTimeout(() => this.selectPinById(hit.id, hit.type, true, { isDoubleTap: false, source: 'click' }), 420);
+            return;
+          }
+          const now = Date.now();
+          const key = `${hit.id}_${hit.type}`;
+          const isDoubleTap = Boolean(
+            (this._lastTapPinKey === key && (now - (this._lastTapTime || 0)) <= 800) ||
+            (this._selectedPinKey === key && this._servingHoverActive)
+          );
+          this._lastTapPinKey = key;
+          this._lastTapTime = now;
+          this.selectPinById(hit.id, hit.type, true, { isDoubleTap, source: 'click' });
+          return;
+        }
         if (this._selectedPinKey) {
           this.clearSelectedPin();
         }
@@ -439,6 +483,21 @@
         }
       });
 
+      this._map.on('dblclick', (e) => {
+        const hit = this._queryPinAtPoint(e.point);
+        if (hit) {
+          e.preventDefault();
+          this._suppressMapClickUntil = Date.now() + 450;
+          const key = `${hit.id}_${hit.type}`;
+          this._lastTapPinKey = key;
+          this._lastTapTime = Date.now();
+          this.selectPinById(hit.id, hit.type, true, { isDoubleTap: true, source: 'dblclick' });
+        }
+      });
+
+      // Lightweight long-press detector on canvas for Move Pin mode (0 permanent DOM markers!)
+      this._bindCanvasLongPressMove();
+
       this._map.on('move', () => {
         const c = this._map.getCenter();
         this._currentLat = c.lat;
@@ -446,7 +505,7 @@
       });
 
       this._map.on('moveend', () => {
-        this._scheduleViewportPinSync();
+        // GPU symbol layer renders all pins natively at 60-120 FPS — no DOM rebuild needed!
       });
 
       this._map.on('zoom', () => {
@@ -455,8 +514,6 @@
 
       this._map.on('zoomend', () => {
         this._zoom = this._map.getZoom();
-        this._syncCompactZoomClass();
-        this._scheduleViewportPinSync();
       });
 
       this._map.on('rotate', () => {
@@ -594,7 +651,8 @@
         });
       }
 
-      // 5. GPU WebGL Overview Pin Dots Layer (< Z16 — 120 FPS even with 5,000+ pins!)
+      // 5. 100% GPU WebGL Pin Layers (Overview dots < Z15.2 + Crisp Retina Pin Sprites Z15.2..Z22 -> Locked 60-120 FPS!)
+      this._registerGpuPinSprites();
       if (!this._map.getSource('pins-gpu-src')) {
         this._map.addSource('pins-gpu-src', {
           type: 'geojson',
@@ -604,6 +662,7 @@
           id: 'pins-gpu-dots',
           type: 'circle',
           source: 'pins-gpu-src',
+          maxzoom: 15.2,
           paint: {
             'circle-radius': ['case', ['==', ['get', 'type'], 'cluster'], 7, 5.5],
             'circle-color': ['get', 'color'],
@@ -612,17 +671,242 @@
             'circle-opacity': 0.95
           }
         });
-        this._map.on('click', 'pins-gpu-dots', (e) => {
-          if (!e.features || !e.features.length) return;
-          const props = e.features[0].properties || {};
-          const coords = e.features[0].geometry && e.features[0].geometry.coordinates;
-          this._suppressMapClickUntil = Date.now() + 600;
-          if (coords) {
-            this._map.flyTo({ center: coords, zoom: 18, duration: 450 });
-            setTimeout(() => this.selectPinById(props.id, props.type, true, { isDoubleTap: false, source: 'click' }), 480);
+        this._map.addLayer({
+          id: 'pins-gpu-icons',
+          type: 'symbol',
+          source: 'pins-gpu-src',
+          minzoom: 15.2,
+          layout: {
+            'icon-image': ['get', 'icon'],
+            'icon-anchor': 'bottom',
+            'icon-allow-overlap': true,
+            'icon-ignore-placement': true,
+            'icon-size': [
+              'interpolate', ['linear'], ['zoom'],
+              15.2, 0.72,
+              17.0, 0.92,
+              19.5, 1.06
+            ]
           }
         });
       }
+    }
+
+    _registerGpuPinSprites() {
+      if (!this._map) return;
+      const makePinSprite = (bgColor, kind, hasCheck = false) => {
+        const w = 68, h = 80;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        const cx = w / 2;
+        const cy = 34;
+        const r = 24;
+
+        // Subtle drop shadow
+        ctx.save();
+        ctx.shadowColor = 'rgba(0,0,0,0.42)';
+        ctx.shadowBlur = 7;
+        ctx.shadowOffsetY = 3;
+
+        // Teardrop pointer tail
+        ctx.beginPath();
+        ctx.moveTo(cx - 11, cy + 16);
+        ctx.lineTo(cx, h - 6);
+        ctx.lineTo(cx + 11, cy + 16);
+        ctx.closePath();
+        ctx.fillStyle = bgColor;
+        ctx.fill();
+
+        // Main circular body
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fillStyle = bgColor;
+        ctx.fill();
+        ctx.restore();
+
+        // Crisp white ring
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.stroke();
+
+        // Inner crisp vector icon
+        ctx.save();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.lineWidth = 3.2;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        if (kind === 'house') {
+          ctx.beginPath();
+          ctx.moveTo(cx - 11, cy - 1);
+          ctx.lineTo(cx, cy - 11);
+          ctx.lineTo(cx + 11, cy - 1);
+          ctx.lineTo(cx + 11, cy + 10);
+          ctx.lineTo(cx + 3.5, cy + 10);
+          ctx.lineTo(cx + 3.5, cy + 2.5);
+          ctx.lineTo(cx - 3.5, cy + 2.5);
+          ctx.lineTo(cx - 3.5, cy + 10);
+          ctx.lineTo(cx - 11, cy + 10);
+          ctx.closePath();
+          ctx.stroke();
+        } else if (kind === 'meter') {
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - 11);
+          ctx.bezierCurveTo(cx + 9, cy - 1, cx + 10, cy + 6, cx, cy + 11);
+          ctx.bezierCurveTo(cx - 10, cy + 6, cx - 9, cy - 1, cx, cy - 11);
+          ctx.closePath();
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(cx, cy, 10, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - 5);
+          ctx.lineTo(cx, cy);
+          ctx.lineTo(cx + 4, cy + 3);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Crisp top-right checkmark badge when served/read
+        if (hasCheck) {
+          const bx = cx + 17;
+          const by = cy - 17;
+          ctx.beginPath();
+          ctx.arc(bx, by, 10.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#F8FAFC';
+          ctx.fill();
+          ctx.lineWidth = 2.6;
+          ctx.strokeStyle = '#0F172A';
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(bx - 4.5, by + 0.5);
+          ctx.lineTo(bx - 1.2, by + 3.8);
+          ctx.lineTo(bx + 5, by - 3.5);
+          ctx.lineWidth = 2.8;
+          ctx.strokeStyle = '#0F172A';
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.stroke();
+        }
+
+        return ctx.getImageData(0, 0, w, h);
+      };
+
+      const defs = [
+        ['pin-house',        '#0D9488', 'house',   false],
+        ['pin-house-served', '#16A34A', 'house',   true],
+        ['pin-house-partial','#D97706', 'house',   false],
+        ['pin-house-nobill', '#EA580C', 'house',   false],
+        ['pin-house-cutoff', '#DC2626', 'house',   false],
+        ['pin-meter',        '#0284C7', 'meter',   false],
+        ['pin-meter-read',   '#16A34A', 'meter',   true],
+        ['pin-meter-issue',  '#D97706', 'meter',   false],
+        ['pin-meter-cutoff', '#DC2626', 'meter',   false],
+        ['pin-cluster',      '#6D28D9', 'cluster', false],
+        ['pin-cluster-read', '#16A34A', 'cluster', true],
+        ['pin-cluster-cutoff','#DC2626','cluster', false]
+      ];
+
+      for (const [id, color, kind, hasCheck] of defs) {
+        if (!this._map.hasImage(id)) {
+          this._map.addImage(id, makePinSprite(color, kind, hasCheck), { pixelRatio: 2 });
+        }
+      }
+    }
+
+    _queryPinAtPoint(point) {
+      if (!this._map || !point) return null;
+      const layers = [];
+      if (this._map.getLayer('pins-gpu-icons')) layers.push('pins-gpu-icons');
+      if (this._map.getLayer('pins-gpu-dots')) layers.push('pins-gpu-dots');
+      if (layers.length === 0) return null;
+
+      const pad = 16;
+      const bbox = [
+        [point.x - pad, point.y - pad],
+        [point.x + pad, point.y + pad]
+      ];
+      let features = [];
+      try {
+        features = this._map.queryRenderedFeatures(bbox, { layers }) || [];
+      } catch (_) {
+        return null;
+      }
+      if (!features.length) return null;
+
+      let best = null;
+      let bestDist = Infinity;
+      for (const f of features) {
+        const coords = f.geometry && f.geometry.coordinates;
+        if (!coords) continue;
+        const proj = this._map.project(coords);
+        // Pin icon is anchored at bottom, so its visual center is ~16px above anchor
+        const dx = proj.x - point.x;
+        const dy = (proj.y - 14) - point.y;
+        const dist = dx * dx + dy * dy;
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = {
+            id: f.properties && f.properties.id,
+            type: f.properties && f.properties.type,
+            coords
+          };
+        }
+      }
+      return best;
+    }
+
+    _bindCanvasLongPressMove() {
+      if (!this._map) return;
+      const canvas = this._map.getCanvas();
+      if (!canvas || canvas._gpuLongPressBound) return;
+      canvas._gpuLongPressBound = true;
+
+      let timer = null;
+      let startX = 0, startY = 0;
+
+      const cancel = () => {
+        if (timer) { clearTimeout(timer); timer = null; }
+      };
+
+      canvas.addEventListener('pointerdown', (ev) => {
+        if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+        const rect = canvas.getBoundingClientRect();
+        const pt = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+        startX = ev.clientX;
+        startY = ev.clientY;
+        const hit = this._queryPinAtPoint(pt);
+        if (!hit) return;
+
+        cancel();
+        timer = setTimeout(() => {
+          timer = null;
+          const pin = this._pins.find(p => String(p.id) === String(hit.id) && p.type === hit.type);
+          if (!pin) return;
+          if (!this.pinMoveEnabled) {
+            if (typeof this.onPinMoveBlocked === 'function') this.onPinMoveBlocked(pin);
+            return;
+          }
+          if (typeof this.onRequestPinMoveConfirm === 'function') {
+            this.onRequestPinMoveConfirm(pin, null);
+          } else {
+            this.startConfirmedPinMove(pin, null);
+          }
+        }, 420);
+      }, { passive: true });
+
+      canvas.addEventListener('pointermove', (ev) => {
+        if (!timer) return;
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 10) cancel();
+      }, { passive: true });
+      canvas.addEventListener('pointerup', cancel, { passive: true });
+      canvas.addEventListener('pointercancel', cancel, { passive: true });
     }
 
     setLayer(layerKey) {
@@ -1038,162 +1322,69 @@
     _renderViewportPins(forceRebuild = false) {
       if (!this._map) return;
 
-      this._syncCompactZoomClass();
-      const zoom = this._map.getZoom();
-      const useGpuOverview = zoom < 16 && !this._isolatedPinId && !this._activeMoveSession;
-      const visible = this.getVisiblePins();
-
-      const gpuSrc = this._map.getSource('pins-gpu-src');
-      if (useGpuOverview) {
-        if (this._pinMarkers.size > 0) {
-          for (const m of this._pinMarkers.values()) m.remove();
-          this._pinMarkers.clear();
+      // Clear any leftover DOM markers (100% GPU WebGL rendering at ALL zoom levels -> zero lag!)
+      if (this._pinMarkers.size > 0) {
+        for (const m of this._pinMarkers.values()) {
+          try { m.remove(); } catch (_) {}
         }
-        if (gpuSrc) {
-          const features = [];
-          for (const pin of visible) {
-            const lat = Number(pin.lat ?? pin.householdLat ?? pin.meterLat);
-            const lng = Number(pin.lng ?? pin.householdLng ?? pin.meterLng);
-            if (isNaN(lat) || isNaN(lng)) continue;
-            const d = pin.data || {};
-            let color = pin.type === 'household' ? '#0D9488' : (pin.type === 'cluster' ? '#7C3AED' : '#0284C7');
-            if (d.fieldMode === 'serving') {
-              const ds = d.deliveryState || 'pending';
-              if (d.isCutOff || ds === 'cutoff') color = '#DC2626';
-              else if (ds === 'no_bill') color = '#EA580C';
-              else if (ds === 'partial') color = '#D97706';
-              else if (ds === 'done') color = '#16A34A';
-            } else {
-              if (d.isCutOff) color = '#DC2626';
-              else if (d.hasMeterIssue) color = '#F59E0B';
-              else if (d.isReadThisPeriod) color = '#16A34A';
-            }
-            features.push({
-              type: 'Feature',
-              geometry: { type: 'Point', coordinates: [lng, lat] },
-              properties: { id: pin.id, type: pin.type, color }
-            });
-          }
-          gpuSrc.setData({ type: 'FeatureCollection', features });
-        }
-        return;
-      }
-
-      if (gpuSrc) {
-        gpuSrc.setData({ type: 'FeatureCollection', features: [] });
-      }
-
-      if (forceRebuild) {
-        for (const m of this._pinMarkers.values()) m.remove();
         this._pinMarkers.clear();
       }
 
-      const b = this._map.getBounds();
-      const latPad = (b.getNorth() - b.getSouth()) * 0.35;
-      const lngPad = (b.getEast() - b.getWest()) * 0.35;
-      const minLat = b.getSouth() - latPad;
-      const maxLat = b.getNorth() + latPad;
-      const minLng = b.getWest() - lngPad;
-      const maxLng = b.getEast() + lngPad;
-      const activeMovePin = this._activeMoveSession ? this._activeMoveSession.pin : null;
+      const gpuSrc = this._map.getSource('pins-gpu-src');
+      if (!gpuSrc) return;
 
-      const inViewPins = [];
-      const desiredKeys = new Set();
+      const visible = this.getVisiblePins();
+      const features = [];
       for (const pin of visible) {
         const lat = Number(pin.lat ?? pin.householdLat ?? pin.meterLat);
         const lng = Number(pin.lng ?? pin.householdLng ?? pin.meterLng);
         if (isNaN(lat) || isNaN(lng)) continue;
-        const key = `${pin.id || pin.accountNo || ''}_${pin.type}`;
-        if (desiredKeys.has(key)) continue;
-        const isSelected = this._selectedPinKey === key;
-        const isMoving = activeMovePin && activeMovePin.id === pin.id && activeMovePin.type === pin.type;
-        if (!isSelected && !isMoving && (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng)) {
-          continue;
-        }
-        inViewPins.push({ pin, lat, lng, key });
-        desiredKeys.add(key);
-      }
+        const d = pin.data || {};
+        const type = pin.type || 'household';
+        let color = type === 'household' ? '#0D9488' : (type === 'cluster' ? '#6D28D9' : '#0284C7');
+        let icon = type === 'household' ? 'pin-house' : (type === 'cluster' ? 'pin-cluster' : 'pin-meter');
 
-      if (!forceRebuild) {
-        for (const [key, marker] of this._pinMarkers.entries()) {
-          if (!desiredKeys.has(key)) {
-            marker.remove();
-            this._pinMarkers.delete(key);
+        if (d.fieldMode === 'serving') {
+          const ds = d.deliveryState || 'pending';
+          if (d.isCutOff || ds === 'cutoff') {
+            color = '#DC2626';
+            icon = type === 'household' ? 'pin-house-cutoff' : (type === 'cluster' ? 'pin-cluster-cutoff' : 'pin-meter-cutoff');
+          } else if (ds === 'no_bill') {
+            color = '#EA580C';
+            icon = type === 'household' ? 'pin-house-nobill' : 'pin-meter-issue';
+          } else if (ds === 'partial') {
+            color = '#D97706';
+            icon = type === 'household' ? 'pin-house-partial' : 'pin-meter-issue';
+          } else if (ds === 'done') {
+            color = '#16A34A';
+            icon = type === 'household' ? 'pin-house-served' : (type === 'cluster' ? 'pin-cluster-read' : 'pin-meter-read');
+          }
+        } else {
+          if (d.isCutOff) {
+            color = '#DC2626';
+            icon = type === 'household' ? 'pin-house-cutoff' : (type === 'cluster' ? 'pin-cluster-cutoff' : 'pin-meter-cutoff');
+          } else if (d.hasMeterIssue) {
+            color = '#D97706';
+            icon = type === 'household' ? 'pin-house-partial' : 'pin-meter-issue';
+          } else if (d.isReadThisPeriod) {
+            color = '#16A34A';
+            icon = type === 'household' ? 'pin-house-served' : (type === 'cluster' ? 'pin-cluster-read' : 'pin-meter-read');
           }
         }
-      }
 
-      const houseSpots = new Set(
-        inViewPins.filter(it => it.pin.type === 'household')
-          .map(it => `${it.lat.toFixed(6)},${it.lng.toFixed(6)}`)
-      );
-
-      for (const { pin, lat, lng, key } of inViewPins) {
-        if (this._pinMarkers.has(key)) continue;
-        const type = pin.type;
-        const html = this._createPinHTML(pin);
-        const overlapsHouse = type !== 'household' &&
-          houseSpots.has(`${lat.toFixed(6)},${lng.toFixed(6)}`);
-
-        const wrapper = document.createElement('div');
-        wrapper.className = 'custom-map-pin-wrap';
-        wrapper.style.cursor = 'pointer';
-        wrapper.innerHTML = html;
-        if (overlapsHouse) wrapper.style.transform = 'translateY(-34px)';
-
-        const handlePinTap = (ev, forceDouble = false) => {
-          if (ev) ev.stopPropagation();
-          this._suppressMapClickUntil = Date.now() + 450;
-          if (wrapper._suppressNextPinClick) {
-            wrapper._suppressNextPinClick = false;
-            return;
+        features.push({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [lng, lat] },
+          properties: {
+            id: String(pin.id ?? ''),
+            type,
+            color,
+            icon
           }
-          const now = Date.now();
-          const isDoubleTap = Boolean(
-            forceDouble ||
-            (this._lastTapPinKey === key && (now - (this._lastTapTime || 0)) <= 800) ||
-            (this._selectedPinKey === key && this._servingHoverActive)
-          );
-          this._lastTapPinKey = key;
-          this._lastTapTime = now;
-          this.selectPinById(pin.id, pin.type, true, { isDoubleTap, source: forceDouble ? 'dblclick' : 'click' });
-        };
-
-        wrapper._onQuickPinTap = (ev) => {
-          wrapper._lastPointerTapAt = Date.now();
-          handlePinTap(ev, false);
-        };
-
-        wrapper.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this._suppressMapClickUntil = Date.now() + 450;
-          if (wrapper._lastPointerTapAt && (Date.now() - wrapper._lastPointerTapAt) < 350) {
-            return;
-          }
-          handlePinTap(e, false);
         });
-
-        wrapper.addEventListener('dblclick', (e) => {
-          e.stopPropagation();
-          e.preventDefault();
-          handlePinTap(e, true);
-        });
-
-        const marker = new maplibregl.Marker({
-          element: wrapper,
-          anchor: 'bottom'
-        })
-        .setLngLat([lng, lat])
-        .addTo(this._map);
-
-        this._bindLongPressPinDrag(marker, wrapper, pin);
-        this._pinMarkers.set(key, marker);
       }
 
-      if (this._selectedPinKey) {
-        const [selId, selType] = this._selectedPinKey.split('_');
-        this._applyPinSelectionDOM(selId, selType, false);
-      }
+      gpuSrc.setData({ type: 'FeatureCollection', features });
     }
 
     _bindLongPressPinDrag(marker, wrapper, pin) {
@@ -1443,8 +1634,19 @@
     }
 
     startConfirmedPinMove(pin, marker) {
-      if (!pin || !marker || !this._map) return;
+      if (!pin || !this._map) return;
       if (this._activeMoveSession) this.finishConfirmedPinMove(false);
+
+      let isTempMarker = false;
+      if (!marker) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'custom-map-pin-wrap';
+        wrapper.innerHTML = this._createPinHTML(pin);
+        marker = new maplibregl.Marker({ element: wrapper, anchor: 'bottom' })
+          .setLngLat([Number(pin.lng), Number(pin.lat)])
+          .addTo(this._map);
+        isTempMarker = true;
+      }
 
       const origLngLat = marker.getLngLat();
       const el = marker.getElement();
@@ -1490,7 +1692,7 @@
       this._map.on('click', onMapTapMove);
       this._suppressMapClickUntil = Date.now() + 9999999;
 
-      this._activeMoveSession = { pin, marker, origLngLat, currentLngLat: origLngLat, onDrag, onMapTapMove };
+      this._activeMoveSession = { pin, marker, isTempMarker, origLngLat, currentLngLat: origLngLat, onDrag, onMapTapMove };
     }
 
     finishConfirmedPinMove(save = false) {
@@ -1499,7 +1701,7 @@
       this._activeMoveSession = null;
       this._suppressMapClickUntil = Date.now() + 400;
 
-      const { pin, marker, origLngLat, currentLngLat, onDrag, onMapTapMove } = sess;
+      const { pin, marker, isTempMarker, origLngLat, currentLngLat, onDrag, onMapTapMove } = sess;
       marker.setDraggable(false);
       marker.off('drag', onDrag);
       if (this._map) this._map.off('click', onMapTapMove);
@@ -1511,6 +1713,9 @@
         if (pinEl) pinEl.classList.remove('is-dragging-pin');
         const badge = el.querySelector('.pin-drag-coords-pill');
         if (badge) badge.remove();
+      }
+      if (isTempMarker) {
+        try { marker.remove(); } catch (_) {}
       }
 
       if (save && currentLngLat) {
